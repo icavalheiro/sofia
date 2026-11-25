@@ -206,6 +206,13 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
                         SessionId = sessionId,
                         StartedAt = DateTimeOffset.UtcNow,
                     });
+                    // A new window opened while others are live is exactly the "why did it open another one"
+                    // situation: tell the agent, on its next result, that the window can be claimed instead.
+                    var others = Windows().Where(window => window.Live && window.SessionId != sessionId).ToList();
+                    if (others.Count > 0)
+                        session.Note("Opened a new window, but other Sofia windows are already open (" +
+                                     string.Join(", ", others.Select(window => $"{window.SessionId}: {window.Engine}{(window.Busy ? ", in use" : ", idle")}")) +
+                                     "). Use the windows action to inspect them and attach (target session:<id>) to take one over instead of keeping a second window.");
                 }
             }
 

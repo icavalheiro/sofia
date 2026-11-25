@@ -106,6 +106,13 @@ public sealed class BrowserSession : IAsyncDisposable
         Closed?.Invoke(this);
     }
 
+    /// <summary>Queues a note the next tool result will carry (dialogs, re-attach hints, viewport notices).</summary>
+    public void Note(string note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return;
+        lock (_notes) _notes.Add(note);
+    }
+
     /// <summary>Page events (dialogs) the agent should hear about on its next tool result.</summary>
     public string DrainNotes()
     {
