@@ -677,11 +677,29 @@ public class BrowserToolTests
                 Assert.Contains("through the file chooser", throughChooser);
                 Assert.Contains("chooser:report.txt|12", throughChooser);
 
-                // A drop zone has no input at all: the files are rebuilt in the page and dispatched as a drop.
+                // A drop zone has no input at all: Chromium receives the file paths as a real browser drag.
                 var dropped = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "button \"Drop files here\""), files = new[] { first, second } });
                 Assert.Contains("Dropped report.txt (12 B), logo.png (10 B)", dropped);
-                Assert.Contains("as a drag event with 2 file(s)", dropped);
+                Assert.Contains("with a native drag", dropped);
                 Assert.Contains("drop:report.txt|12,logo.png|10", dropped);
+
+                // A large file never travels through the debugging connection: a 30 MB drop used to break it.
+                var big = Path.Combine(dataDir, "master.bin");
+                using (var stream = File.Create(big)) stream.SetLength(30L * 1024 * 1024);
+                var bigDrop = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "button \"Drop files here\""), files = new[] { big } });
+                Assert.Contains("Dropped master.bin", bigDrop);
+                Assert.Contains("with a native drag", bigDrop);
+                Assert.Contains("drop:master.bin|31457280", bigDrop);
+
+                // The connection must still work after that drop (the reported failure mode).
+                var alive = await OkAsync(tool, "ses_upload", new { action = "snapshot" });
+                Assert.Contains("# Upload", alive);
+                Assert.NotNull(service.Find("ses_upload"));
+
+                // …and a large file is accepted by the input path too (it used to be refused at 25 MB).
+                var bigInput = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "file-input"), files = new[] { big } });
+                Assert.Contains("Attached master.bin", bigInput);
+                Assert.Contains("avatar:master.bin|31457280", bigInput);
 
                 await OkAsync(tool, "ses_upload", new { action = "close" });
             }

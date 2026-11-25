@@ -394,19 +394,21 @@ for the agent. A remote client only sees the chat screenshots.
   *stability* check is retried as a real forced pointer click. `force` skips the checks
   on request. Every fallback says which mechanism ran, so the agent re-reads the
   snapshot instead of assuming.
-- **Uploads:** the `upload` action (`ref` + `files`, at most 10 files of 25 MB each)
-  attaches local files to a file field in three shapes: a real `<input type=file>`
-  (hidden ones included) is filled with `Locator.SetInputFilesAsync`, so no OS dialog
-  opens; any other element is clicked inside `Page.RunAndWaitForFileChooserAsync`, so
-  the native picker is intercepted instead of being left open on the user's desktop;
-  when no chooser appears the files are rebuilt in the page as `File` objects and
-  dispatched as a `drop` on the element (plus `input`/`change` on a hidden input inside
-  it), which is what react-dropzone-style uploaders listen to. Snapshot marks file
-  inputs with `accept`, `[multiple]` and the already selected file names. Paths are
-  resolved against the workspace cwd and validated before the page is touched; a file
-  outside the workspace raises a permission card even in `workspace` mode
-  (`SessionRun.TouchedPathArgs`/`LeavesWorkspace`), because this is the one browser
-  action that can send a local file to a website.
+- **Uploads:** the `upload` action (`ref` + `files`, at most 10 files per call, **no size limit** — every
+  route hands the browser a path) follows the shape of the field: a real `<input type=file>` (hidden ones
+  included) is filled with `Locator.SetInputFilesAsync`, so no OS dialog opens; any other element is
+  clicked inside `Page.RunAndWaitForFileChooserAsync`, so the native picker is intercepted instead of
+  being left open on the user's desktop; a drop zone uses a hidden input inside it when it has one and
+  otherwise a **real browser drag** — `BrowserSession.TryDropFilesAsync` sends CDP
+  `Input.dispatchDragEvent` with the file *paths*, so Chromium reads the bytes itself and nothing travels
+  over the debugging connection. Engines without a native file drag (Firefox over WebDriver BiDi) rebuild
+  the files inside the page instead, capped at `BrowserUploads.EmbeddedDropBytes` (8 MB) precisely because
+  those bytes cross the connection: sending a 25 MB payload there is what used to drop the connection on
+  large files (reported 2026-11-25). Snapshot marks file inputs with `accept`, `[multiple]` and the
+  already selected file names. Paths are resolved against the workspace cwd and validated before the page
+  is touched; a file outside the workspace raises a permission card even in `workspace` mode
+  (`SessionRun.TouchedPathArgs`/`LeavesWorkspace`), because this is the one browser action that can send a
+  local file to a website.
 - **Console:** `BrowserSession.Attach` subscribes `page.Console`, `page.PageError` and
   `page.Crash` into a `BrowserConsole` buffer per conversation (300 entries, text
   collapsed to one line and capped at 600 chars, location — or the page URL when

@@ -49,8 +49,9 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         "for the most recent claimable one. A window another conversation is driving right now is refused: never open a second " +
         "window to work around that. " +
         "'upload' attaches local files to a file field: give 'ref' of the <input type=file> (or of the button that opens the " +
-        "file picker, or of the drop zone) and 'files' (absolute paths, at most 10 files of 25 MB each). Files outside the " +
-        "workspace need the user's approval. " +
+        "file picker, or of the drop zone) and 'files' (absolute paths, at most 10 files per call). There is no size limit — the " +
+        "files are handed to the browser by path, and a drop on a Chrome-family browser is a real browser drag — so a large " +
+        "master file is fine. Files outside the workspace need the user's approval. " +
         "'close' closes the window; until then it stays " +
         "open for the user. Prefer web_fetch/web_search for plain reading. " +
         "Console output is recorded for the conversation (console messages, uncaught exceptions and crashes): every call reports the " +
@@ -86,7 +87,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         ("limit", Schema.Integer("How many console entries to return, most recent last (default 50, max 200)."), false),
         ("tab", Schema.Integer("Tab number from the tabs action (0-based)."), false),
         ("target", Schema.String("Which window the attach action takes over: nothing (the most recent claimable one), 'session:<id>' or 'port:<n>'."), false),
-        ("files", Schema.Array("Absolute paths of the files to attach (upload). At most 10 files of 25 MB each; paths outside the workspace need the user's approval.",
+        ("files", Schema.Array("Absolute paths of the files to attach (upload). At most 10 files per call, no size limit (the browser gets the paths, and a drop on Chromium is a native drag). Paths outside the workspace need the user's approval.",
             Schema.String("Absolute file path.")), false),
         ("force", Schema.Boolean("click only: skip Playwright's actionability checks (visibility, stability, pointer interception). Use it when the element is deliberately behind an overlay; the result then tells you to verify the effect."), false),
         ("saveTo", Schema.String("Optional absolute file path to also save the screenshot to (for post-processing)."), false));
@@ -345,17 +346,18 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
     }
 
     /// <summary>
-    /// Attaches local files to a file field. Three shapes are covered: a real <c>&lt;input type=file&gt;</c> (hidden
-    /// ones included — the files are set directly, so no OS dialog opens), a button that opens the native picker
-    /// (intercepted, so the user never gets a modal dialog on their desktop) and a drop zone without any input
-    /// (the files are rebuilt in the page and dispatched as a drag-and-drop).
+    /// Attaches local files to a file field. The shapes pages use are covered in order of reliability: a real
+    /// <c>&lt;input type=file&gt;</c> (hidden ones included — the files are set by path, so no OS dialog opens and
+    /// there is no size limit), a button that opens the native picker (intercepted, so the user never gets a modal
+    /// dialog on their desktop), a hidden input inside a drop zone, and finally a drop: a real browser drag on
+    /// Chromium (the browser reads the paths itself) or, on engines without one, a small in-page rebuild.
     /// </summary>
     private static async Task<string> UploadAsync(BrowserSession session, JsonObject args, string cwd)
     {
         var files = BrowserUploads.Validate(BrowserUploads.Paths(args), cwd);
         var page = session.Page;
         var paths = files.Select(file => file.Path).ToList();
-        var summary = string.Join(", ", files.Select(file => $"{file.Name} ({Text.HumanSize((int)file.Size)})"));
+        var summary = string.Join(", ", files.Select(file => $"{file.Name} ({Text.HumanSize(file.Size)})"));
 
         ILocator? target = null;
         var reference = Args.Optional(args, "ref");
@@ -372,7 +374,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
             if (kind.EndsWith(":file", StringComparison.Ordinal))
             {
                 await target.SetInputFilesAsync(paths);
-                return $"Attached {summary} to {reference ?? "the file input"}.";
+                return $"Attached {summary} to {reference ?? "the file input"} (handed over by path: no size limit).";
             }
 
             // A button (or label) that opens the OS file picker: intercept the chooser so no native dialog is left
@@ -383,16 +385,52 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                     () => target.ClickAsync(),
                     new PageRunAndWaitForFileChooserOptions { Timeout = 5_000 });
                 await chooser.SetFilesAsync(paths);
-                return $"Clicked {reference} and attached {summary} through the file chooser.";
+                return $"Clicked {reference} and attached {summary} through the file chooser (by path: no size limit).";
             }
             catch (TimeoutException)
             {
-                // No chooser: the element is a drop zone (or the click did nothing), so drop the files on it.
+                // No chooser: the element is a drop zone (or the click did nothing), so continue with the drop.
+            }
+
+            // Most drop-zone libraries keep a hidden input inside the zone and forward the drop to it: filling that
+            // input is the same as dropping, and it is path-based too.
+            var inner = target.Locator("input[type=file]").First;
+            if (await inner.CountAsync() > 0)
+            {
+                await inner.SetInputFilesAsync(paths);
+                return $"Attached {summary} to the file input inside {reference} (handed over by path: no size limit).";
             }
         }
 
-        // Last resort: drop zones (react-dropzone, Dropzone.js…). The files travel base64-encoded and are rebuilt
-        // as File objects inside the page.
+        var dropTarget = target ?? page.Locator("body").First;
+        try
+        {
+            await dropTarget.ScrollIntoViewIfNeededAsync();
+        }
+        catch (PlaywrightException)
+        {
+            // Off-screen or detached: the fallbacks below report the real problem.
+        }
+
+        // A real browser drag: Chromium receives the file paths and reads them itself, so a large file never travels
+        // through the debugging connection (sending it there is what used to break the connection).
+        if (await dropTarget.BoundingBoxAsync(new LocatorBoundingBoxOptions { Timeout = 2_000 }) is { } box)
+        {
+            var x = box.X + box.Width / 2;
+            var y = box.Y + box.Height / 2;
+            if (await session.TryDropFilesAsync(page, x, y, paths, CancellationToken.None))
+                return $"Dropped {summary} on {reference ?? "the page"} with a native drag: the browser was given the paths " +
+                       "(no size limit, nothing sent through the debugging connection). Check the snapshot for the page's own confirmation.";
+        }
+
+        // Engines without a native file drag (Firefox over WebDriver BiDi): the files are rebuilt inside the page,
+        // so their bytes do travel over the connection and are therefore kept small.
+        var total = files.Sum(file => file.Size);
+        if (total > BrowserUploads.EmbeddedDropBytes)
+            throw new ArgumentException(
+                $"This browser cannot drag files in natively, and rebuilding them in the page is limited to " +
+                $"{Text.HumanSize(BrowserUploads.EmbeddedDropBytes)} (this upload is {Text.HumanSize(total)}). " +
+                "Use a Chrome-family browser for large files, or point 'ref' at a file input / upload button instead.");
         var payload = new
         {
             files = files.Select(file => new
@@ -402,10 +440,9 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                 base64 = Convert.ToBase64String(File.ReadAllBytes(file.Path)),
             }).ToArray(),
         };
-        var dropTarget = target ?? page.Locator("body").First;
         var count = await dropTarget.EvaluateAsync<int>(BrowserUploads.DropScript, payload);
         if (count == 0) throw new ArgumentException($"The page rejected the dropped files ({summary}). Take a snapshot and look for a file input or an upload button.");
-        return $"Dropped {summary} on {reference ?? "the page"} as a drag event with {count} file(s); " +
+        return $"Dropped {summary} on {reference ?? "the page"} by rebuilding the files inside the page ({count} file(s)); " +
                "check the snapshot for the page's own confirmation (a drop zone that listens only to its own handlers ignores it).";
     }
 

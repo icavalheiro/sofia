@@ -398,14 +398,20 @@ public class BrowserUploadTests : IDisposable
         Assert.Contains($"at most {BrowserUploads.MaxFiles}", error.Message);
     }
 
+    /// <summary>
+    /// Uploading hands the browser a path, so size is not the tool's business: a 40 MB master used to be refused at
+    /// 25 MB for no reason (reported 2026-11-25). The file is sparse, so the test does not write 40 MB.
+    /// </summary>
     [Fact]
-    public void Rejects_a_file_over_the_size_limit()
+    public void Accepts_a_file_larger_than_the_old_limit()
     {
-        var path = File("big.bin", bytes: 512);
+        var path = Path.Combine(_root, "master.zip");
+        using (var stream = System.IO.File.Create(path)) stream.SetLength(40L * 1024 * 1024);
 
-        var error = Assert.Throws<ArgumentException>(() => BrowserUploads.Validate([path], _root, maxBytes: 256));
+        var file = Assert.Single(BrowserUploads.Validate([path], _root));
 
-        Assert.Contains("at most", error.Message);
+        Assert.Equal(40L * 1024 * 1024, file.Size);
+        Assert.Equal("application/zip", file.Mime);
     }
 
     [Theory]

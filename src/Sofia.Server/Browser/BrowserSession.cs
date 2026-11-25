@@ -381,6 +381,52 @@ public sealed class BrowserSession : IAsyncDisposable
         else await page.Keyboard.PressAsync(key);
     }
 
+    /// <summary>
+    /// Drops local files on a point of the page as a real browser drag (CDP <c>Input.dispatchDragEvent</c>): the
+    /// browser gets the file *paths*, so a 2 GB master costs nothing and nothing travels over the debugging
+    /// connection — sending bytes there is what killed the connection on large files (reported 2026-11-25).
+    /// Returns false when the engine has no such command (Firefox over WebDriver BiDi), so the caller can fall back.
+    /// </summary>
+    public async Task<bool> TryDropFilesAsync(IPage page, double x, double y, IReadOnlyList<string> files, CancellationToken ct)
+    {
+        if (!_handle.IsChromium || files.Count == 0) return false;
+        try
+        {
+            var cdp = await CdpAsync(page);
+            try
+            {
+                await cdp.SendAsync("Input.setInterceptDrags", new Dictionary<string, object> { ["enabled"] = true });
+            }
+            catch (PlaywrightException)
+            {
+                // Already enabled, or the command is gone: dispatchDragEvent works either way.
+            }
+            var data = new Dictionary<string, object>
+            {
+                ["items"] = Array.Empty<object>(),
+                ["files"] = files.ToArray(),
+                ["dragOperationsMask"] = 1,
+            };
+            foreach (var type in new[] { "dragEnter", "dragOver", "drop" })
+            {
+                ct.ThrowIfCancellationRequested();
+                await cdp.SendAsync("Input.dispatchDragEvent", new Dictionary<string, object>
+                {
+                    ["type"] = type,
+                    ["x"] = x,
+                    ["y"] = y,
+                    ["data"] = data,
+                });
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException or KeyNotFoundException)
+        {
+            _log.LogDebug("Native file drag is not available on this page: {Error}", Text.FirstLine(ex.Message, 160));
+            return false;
+        }
+    }
+
     public async Task<(string Url, string Title)> InfoAsync() => (Page.Url, await Page.TitleAsync());
 
     // --- emulated viewport -------------------------------------------------------

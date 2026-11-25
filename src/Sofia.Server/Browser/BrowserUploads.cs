@@ -13,7 +13,13 @@ public sealed record BrowserUploadFile(string Path, string Name, long Size, stri
 public static class BrowserUploads
 {
     public const int MaxFiles = 10;
-    public const long MaxBytes = 25 * 1024 * 1024;
+
+    /// <summary>
+    /// Bytes rebuilt inside the page for the drag-and-drop fallback on engines without a native file drag
+    /// (Firefox): they travel over the debugging connection, so they are kept small. Chromium hands the browser
+    /// the file paths instead and has no such limit.
+    /// </summary>
+    public const long EmbeddedDropBytes = 8 * 1024 * 1024;
 
     /// <summary>The <c>files</c> argument as written by the model (array of strings, or a single string).</summary>
     public static IReadOnlyList<string> Paths(JsonObject args, string name = "files")
@@ -37,10 +43,11 @@ public static class BrowserUploads
 
     /// <summary>
     /// Turns the raw paths into absolute, existing files within the limits. Throws <see cref="ArgumentException"/>
-    /// with a message the agent can act on (missing file, directory, too many files, too large).
+    /// with a message the agent can act on (missing file, directory, too many files). There is no size limit: every
+    /// path-based route hands the browser a path, so a 2 GB master file is as cheap as a text note.
     /// </summary>
     public static IReadOnlyList<BrowserUploadFile> Validate(
-        IEnumerable<string> paths, string cwd, int maxFiles = MaxFiles, long maxBytes = MaxBytes)
+        IEnumerable<string> paths, string cwd, int maxFiles = MaxFiles)
     {
         var raw = paths.Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
         if (raw.Count == 0)
@@ -71,9 +78,6 @@ public static class BrowserUploads
             {
                 throw new ArgumentException($"'{path}' could not be read: {Text.FirstLine(ex.Message, 120)}");
             }
-            if (size > maxBytes)
-                throw new ArgumentException(
-                    $"'{path}' is {Text.HumanSize((int)size)}; upload accepts at most {Text.HumanSize((int)maxBytes)} per file.");
             resolved.Add(new BrowserUploadFile(full, Path.GetFileName(full), size, MimeOf(full)));
         }
         return resolved;
