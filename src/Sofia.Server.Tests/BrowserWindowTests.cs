@@ -296,6 +296,31 @@ public class BrowserUploadPermissionTests : IDisposable
     }
 }
 
+/// <summary>
+/// The click actionability fallback: Playwright names why a click cannot proceed, and only two of those reasons are
+/// obstacles to work around ("covered" is clicked on the element itself, "not stable" is retried as a forced pointer
+/// click); a disabled or hidden element is the page's answer, not something to force past.
+/// </summary>
+public class BrowserClickClassifierTests
+{
+    [Theory]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\nCall log:\n  - element intercepts pointer events",
+        BrowserTool.ClickBlock.Covered)]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\n  - element is not stable", BrowserTool.ClickBlock.Unstable)]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\n  - element is not enabled", BrowserTool.ClickBlock.Disabled)]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\n  - element is not visible", BrowserTool.ClickBlock.Invisible)]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\n  - element is outside of the viewport",
+        BrowserTool.ClickBlock.OutsideViewport)]
+    [InlineData("locator.click: Timeout 15000ms exceeded.\n  - waiting for locator(...)", BrowserTool.ClickBlock.Unknown)]
+    [InlineData("", BrowserTool.ClickBlock.Unknown)]
+    public void Classifies_playwright_actionability_messages(string message, BrowserTool.ClickBlock expected) =>
+        Assert.Equal(expected, BrowserTool.ClassifyClickBlock(message));
+
+    [Fact]
+    public void Ignores_case() =>
+        Assert.Equal(BrowserTool.ClickBlock.Covered, BrowserTool.ClassifyClickBlock("ELEMENT INTERCEPTS POINTER EVENTS"));
+}
+
 /// <summary>What the <c>upload</c> action accepts, checked before a page or a browser is touched.</summary>
 public class BrowserUploadTests : IDisposable
 {

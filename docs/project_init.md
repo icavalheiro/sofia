@@ -383,6 +383,17 @@ for the agent. A remote client only sees the chat screenshots.
   (history is walked through the page so a back/forward-cache restore does not wait
   for a navigation event that never fires), evaluate, console, tabs/new_tab/switch_tab/
   close_tab, focus, attach, windows, upload, close.
+- **Clicking:** a click is never left to wait out Playwright's 15 s actionability gate
+  without a diagnosis (agents reported the timeout and fell back to a JS click). Right
+  after scrolling the element into view, `BrowserTool.PreflightAsync` asks the page, in
+  milliseconds, why the pointer cannot reach it: a disabled or unrendered element is
+  the page's own answer and fails at once with that reason; when every sampled point of
+  the element is covered (a mask, a backdrop, a sticky bar, `pointer-events: none`) the
+  click is dispatched on the element itself (`HTMLElement.click()`, what the agent used
+  to improvise) and the result names the blocker; an element that only fails the
+  *stability* check is retried as a real forced pointer click. `force` skips the checks
+  on request. Every fallback says which mechanism ran, so the agent re-reads the
+  snapshot instead of assuming.
 - **Uploads:** the `upload` action (`ref` + `files`, at most 10 files of 25 MB each)
   attaches local files to a file field in three shapes: a real `<input type=file>`
   (hidden ones included) is filled with `Locator.SetInputFilesAsync`, so no OS dialog

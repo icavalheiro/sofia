@@ -32,6 +32,9 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         "default, Firefox optionally). Open pages, read them as a text snapshot where interactive elements have refs (e1, e2…), " +
         "then click, type, select, press keys and scroll. Typical loop: launch or navigate, read the snapshot, act on a ref, read " +
         "the new snapshot. Refs are renumbered by every snapshot, so use refs from the latest one. " +
+        "A click that would be blocked by an overlay (a toast, a backdrop, a sticky bar) is forced past it automatically and the " +
+        "result names what covered the element — check the snapshot before assuming the click reached the page; pass force: true " +
+        "to skip Playwright's actionability checks yourself. " +
         "The window is the user's: they can click, type, scroll, right-click, open DevTools, upload files and log in while you " +
         "work, so never assume the page is where your last call left it — take a new snapshot before acting. " +
         "'browser' picks the engine (auto = first installed Chrome-family browser; chrome, edge, brave, vivaldi, opera, chromium " +
@@ -58,7 +61,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
 
     public JsonObject Parameters => Schema.Object(
         ("action", Schema.Enum("What to do. launch (browser?) · navigate (url, browser?) · snapshot · screenshot (ref?, full_page?) · viewport (width?, height?, mobile?, device_scale_factor?) · " +
-            "click (ref) · hover (ref) · type (ref?, text, submit?) · select (ref, value) · press (key, ref?) · scroll (direction up|down|top|bottom, amount?, ref?) · " +
+            "click (ref, force?) · hover (ref) · type (ref?, text, submit?) · select (ref, value) · press (key, ref?) · scroll (direction up|down|top|bottom, amount?, ref?) · " +
             "wait (seconds? or text?) · back · forward · reload · evaluate (script) · console (level?, limit?) · tabs · new_tab (url?) · switch_tab (tab) · close_tab (tab?) · " +
             "focus · attach (target?) · windows · upload (ref?, files) · close.", Actions), true),
         ("url", Schema.String("Address for navigate/new_tab. Bare hosts get https://; plain text becomes a web search."), false),
@@ -85,6 +88,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         ("target", Schema.String("Which window the attach action takes over: nothing (the most recent claimable one), 'session:<id>' or 'port:<n>'."), false),
         ("files", Schema.Array("Absolute paths of the files to attach (upload). At most 10 files of 25 MB each; paths outside the workspace need the user's approval.",
             Schema.String("Absolute file path.")), false),
+        ("force", Schema.Boolean("click only: skip Playwright's actionability checks (visibility, stability, pointer interception). Use it when the element is deliberately behind an overlay; the result then tells you to verify the effect."), false),
         ("saveTo", Schema.String("Optional absolute file path to also save the screenshot to (for post-processing)."), false));
 
     public string Summarize(JsonObject args)
@@ -241,12 +245,8 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                 done = "";
                 break;
             case "click":
-            {
-                var target = await TargetAsync(session, args, "click");
-                await target.ClickAsync();
-                done = $"Clicked {Args.Required(args, "ref")}.";
+                done = await ClickAsync(session, args);
                 break;
-            }
             case "hover":
             {
                 var target = await TargetAsync(session, args, "hover");
@@ -475,6 +475,192 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
             throw new ArgumentException($"Ref {raw} was not found ({verb}). The page changed — the user may have navigated — so run snapshot and use a fresh ref.");
         return locator;
     }
+
+    /// <summary>
+    /// Clicks a ref without waiting out Playwright's actionability gate on a page that never satisfies it.
+    /// Real apps put toasts, backdrops and sticky bars over the target: the agent then waited the full 15 s and was
+    /// told the element "may be hidden or covered" (reported 2026-11-25, session ses_1a2131ac1cedda07645), so it
+    /// fell back to a JS click that skips hit testing.
+    /// <para>
+    /// Here the page is asked, in milliseconds, whether the pointer can reach the element at all. When nothing can
+    /// (every sampled point is covered) the click is dispatched as a DOM click on the element, which is exactly what
+    /// the agent was doing by hand, and the result names the blocker. When only the actionability *timing* fails
+    /// (an element that never stops moving) the click is retried as a real forced pointer event, which does land.
+    /// Elements the page itself disables or hides are never forced: that state is the answer, not an obstacle.
+    /// </para>
+    /// </summary>
+    private static async Task<string> ClickAsync(BrowserSession session, JsonObject args)
+    {
+        var reference = Args.Required(args, "ref");
+        var target = await TargetAsync(session, args, "click");
+        if (Args.Bool(args, "force"))
+        {
+            // A forced *pointer* click: it skips the checks, but the browser still delivers the event to whatever
+            // is on top of the element, so it is only the right tool for an element that is visible but unstable.
+            await target.ClickAsync(new LocatorClickOptions { Force = true });
+            return $"Clicked {reference} with a forced pointer click (Playwright's actionability checks were skipped on request). " +
+                   "Check the snapshot for the effect: a covered, hidden or disabled element can swallow it.";
+        }
+
+        try
+        {
+            await target.ScrollIntoViewIfNeededAsync();
+        }
+        catch (PlaywrightException)
+        {
+            // Off-screen or detached: the click below reports the real problem.
+        }
+        var preflight = await PreflightAsync(target);
+        switch (preflight.Kind)
+        {
+            case ClickBlock.Disabled:
+                throw new ArgumentException($"Ref {reference} is disabled ({preflight.Detail}), so the page itself does not accept the click. " +
+                                            "Take a snapshot and look for the control that enables it.");
+            case ClickBlock.Invisible:
+                throw new ArgumentException($"Ref {reference} cannot be clicked: it {preflight.Detail}. Take a new snapshot — the page changed.");
+            case ClickBlock.Covered:
+                // Nothing of the element receives the pointer (a mask, a backdrop, pointer-events: none): a forced
+                // pointer click would land on the mask, so dispatch the click on the element itself.
+                await DomClickAsync(target);
+                return $"Clicked {reference} with a DOM click, because {preflight.Detail}. " +
+                       "The page's handler ran, but no real pointer event was delivered: check the snapshot, and clear the overlay if the click was meant for it.";
+        }
+
+        try
+        {
+            await target.ClickAsync();
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            switch (ClassifyClickBlock(ex.Message))
+            {
+                case ClickBlock.Covered:
+                    // Nothing of the element receives the pointer (a full-screen mask, a dialog backdrop): a forced
+                    // pointer click would land on the mask, so dispatch the click on the element itself.
+                    await DomClickAsync(target);
+                    return $"Clicked {reference} with a DOM click, because the pointer never reached it. " +
+                           "The page's handler ran, but no real pointer event was delivered: check the snapshot.";
+                case ClickBlock.Unstable:
+                    await target.ClickAsync(new LocatorClickOptions { Force = true });
+                    return $"Clicked {reference} with a forced pointer click: the element never stopped moving, so Playwright's stability check never passed. " +
+                           "Check the snapshot for the effect.";
+                case ClickBlock.Disabled:
+                    throw new ArgumentException(
+                        $"{Text.FirstLine(ex.Message, 240)} The element is disabled, so the page itself does not accept the click.");
+                case ClickBlock.Invisible:
+                    throw new ArgumentException(
+                        $"{Text.FirstLine(ex.Message, 240)} The element is not visible: the page is hiding it, so there is nothing to click.");
+                default:
+                    throw;
+            }
+        }
+        return $"Clicked {reference}.";
+    }
+
+    /// <summary>What Playwright names as the reason a click cannot proceed (as opposed to a slow or broken page).</summary>
+    public enum ClickBlock
+    {
+        Unknown,
+        /// <summary>Another element sits at the click point ("element intercepts pointer events").</summary>
+        Covered,
+        /// <summary>The element keeps moving ("element is not stable").</summary>
+        Unstable,
+        Disabled,
+        Invisible,
+        OutsideViewport,
+    }
+
+    public static ClickBlock ClassifyClickBlock(string message)
+    {
+        if (message.Contains("intercepts pointer events", StringComparison.OrdinalIgnoreCase)) return ClickBlock.Covered;
+        if (message.Contains("not stable", StringComparison.OrdinalIgnoreCase)) return ClickBlock.Unstable;
+        if (message.Contains("not enabled", StringComparison.OrdinalIgnoreCase)) return ClickBlock.Disabled;
+        if (message.Contains("not visible", StringComparison.OrdinalIgnoreCase)) return ClickBlock.Invisible;
+        if (message.Contains("outside of the viewport", StringComparison.OrdinalIgnoreCase)) return ClickBlock.OutsideViewport;
+        return ClickBlock.Unknown;
+    }
+
+    /// <summary>
+    /// Dispatches the click on the element itself (<c>HTMLElement.click()</c>): no pointer reaches it, but the
+    /// page's own handlers do — the fallback an agent used to improvise with <c>evaluate</c>.
+    /// </summary>
+    private static async Task DomClickAsync(ILocator target) =>
+        await target.EvaluateAsync("el => { el.click(); return true; }");
+
+    /// <summary>
+    /// Asks the page, in milliseconds, why a click cannot proceed: the page's own state (disabled, not rendered) or
+    /// something on top of the element. Returns <see cref="ClickBlock.Unknown"/> when the click should be tried
+    /// normally. Several points are sampled because Playwright clicks any free point of the element, not just the
+    /// centre — a big row covered at its middle is still clickable at its edge, so this must not fall back there.
+    /// </summary>
+    private static async Task<(ClickBlock Kind, string Detail)> PreflightAsync(ILocator target)
+    {
+        string? report;
+        try
+        {
+            report = await target.EvaluateAsync<string?>(PreflightScript);
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return (ClickBlock.Unknown, "");
+        }
+        if (string.IsNullOrEmpty(report)) return (ClickBlock.Unknown, "");
+        var separator = report.IndexOf('|');
+        var kind = separator < 0 ? report : report[..separator];
+        var detail = separator < 0 ? "" : report[(separator + 1)..];
+        return kind switch
+        {
+            "blocked" => (ClickBlock.Disabled, detail),
+            "hidden" => (ClickBlock.Invisible, detail),
+            "covered" => (ClickBlock.Covered, detail),
+            _ => (ClickBlock.Unknown, ""),
+        };
+    }
+
+    /// <summary>
+    /// Reports <c>disabled|…</c>, <c>hidden|…</c>, <c>covered|…</c> or null (try a normal click). Only the parts the
+    /// page decides are reported: a moving element is Playwright's timing check, handled on the timeout path.
+    /// </summary>
+    private const string PreflightScript = """
+el => {
+  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true')
+    return 'blocked|it has the disabled attribute';
+  const rect = el.getBoundingClientRect();
+  if (!rect.width || !rect.height) return 'hidden|has no size';
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden')
+    return 'hidden|is not rendered (display/visibility)';
+  if (style.pointerEvents === 'none')
+    return 'covered|it is transparent to the pointer (pointer-events: none)';
+  if (el.getRootNode() !== document) return null;   // shadow tree: the answer would be a guess
+  const describe = (node) => {
+    let label = node.tagName.toLowerCase();
+    if (node.id) label += '#' + node.id;
+    const classes = (typeof node.className === 'string' ? node.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 2);
+    if (classes.length) label += '.' + classes.join('.');
+    const text = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+    if (text) label += ` "${text.slice(0, 60)}"`;
+    return label;
+  };
+  // Centre first (Playwright's own first choice), then the corners of the middle half.
+  const samples = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
+  let cover = null;
+  let reachable = false;
+  for (const [fx, fy] of samples) {
+    const x = rect.left + rect.width * fx;
+    const y = rect.top + rect.height * fy;
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
+    const top = document.elementFromPoint(x, y);
+    if (!top) continue;
+    if (top === el || el.contains(top) || top.contains(el)) { reachable = true; break; }
+    if (!cover) cover = describe(top);
+  }
+  if (reachable) return null;
+  // Off-screen (or nothing could be measured): let Playwright scroll and decide.
+  if (!cover) return null;
+  return 'covered|' + cover + ' covers every point that receives the pointer';
+}
+""";
 
     private static async Task<string> TypeAsync(BrowserSession session, JsonObject args)
     {

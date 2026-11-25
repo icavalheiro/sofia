@@ -787,6 +787,97 @@ public class BrowserToolTests
         </body></html>
         """;
 
+    /// <summary>
+    /// Clicking is the action agents report as "timing out" on real apps: a pointer-intercepting overlay or a disabled
+    /// control made Sofia wait the full 15 s and answer "may be hidden or covered". A covered element is now clicked
+    /// on the element itself (the fallback agents improvised), naming the blocker, and a disabled one fails at once
+    /// with the real reason instead of being forced.
+    /// </summary>
+    [Fact]
+    public async Task Clicks_through_an_overlay_and_refuses_to_force_a_disabled_element()
+    {
+        if (!Enabled) return;
+        Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", "1");
+        using var listener = new HttpListener();
+        var port = Random.Shared.Next(20000, 40000);
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                var ctx = await listener.GetContextAsync();
+                var bytes = Encoding.UTF8.GetBytes(ClickPage);
+                ctx.Response.ContentType = "text/html; charset=utf-8";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        var dataDir = Directory.CreateTempSubdirectory("sofia-click").FullName;
+        var options = new SofiaOptions { DataDir = dataDir };
+        using (var db = new SofiaDb(options))
+        {
+            await using (var service = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance))
+            {
+                var tool = new BrowserTool(service, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir));
+                var opened = await RunAsync(tool, "ses_click", new { action = "navigate", url = $"http://127.0.0.1:{port}/" });
+                if (NoBrowser(opened)) return;
+                Assert.False(opened.IsError, opened.Output);
+
+                // A mask covers every point of this button: no pointer can reach it, so the click is dispatched on
+                // the element and the result names what was in the way.
+                var coveredAt = System.Diagnostics.Stopwatch.StartNew();
+                var covered = await OkAsync(tool, "ses_click", new { action = "click", @ref = RefOf(opened.Output, "button \"Save draft\"") });
+                coveredAt.Stop();
+                Assert.Contains("with a DOM click", covered);
+                Assert.Contains("div#mask", covered);
+                Assert.Contains("blocked", covered);           // the page's own handler ran
+                Assert.True(coveredAt.Elapsed < TimeSpan.FromSeconds(10), $"the covered click waited {coveredAt.Elapsed}");
+
+                // The page's own "no": reported immediately, never forced.
+                var disabledAt = System.Diagnostics.Stopwatch.StartNew();
+                var disabled = await RunAsync(tool, "ses_click", new { action = "click", @ref = RefOf(opened.Output, "button \"Disabled action\"") });
+                disabledAt.Stop();
+                Assert.True(disabled.IsError, disabled.Output);
+                Assert.Contains("is disabled", disabled.Output);
+                Assert.True(disabledAt.Elapsed < TimeSpan.FromSeconds(5), $"the disabled click waited {disabledAt.Elapsed}");
+                Assert.DoesNotContain("DOM click", disabled.Output);
+                Assert.DoesNotContain("forced pointer", disabled.Output);
+
+                // A plain button still takes the ordinary path, and force is available when the agent asks for it.
+                var plain = await OkAsync(tool, "ses_click", new { action = "click", @ref = RefOf(opened.Output, "button \"Free action\"") });
+                Assert.Contains("Clicked e", plain);
+                Assert.Contains("free", plain);
+                Assert.DoesNotContain("DOM click", plain);
+                var forced = await OkAsync(tool, "ses_click", new { action = "click", @ref = RefOf(opened.Output, "button \"Free action\""), force = true });
+                Assert.Contains("forced pointer click", forced);
+
+                await OkAsync(tool, "ses_click", new { action = "close" });
+            }
+        }
+        listener.Stop();
+        TryDelete(dataDir);
+    }
+
+    private const string ClickPage = """
+        <html><head><title>Click test</title></head><body>
+        <h1>Click</h1>
+        <div style="position:relative;display:inline-block">
+          <button id="blocked" onclick="hit('blocked')">Save draft</button>
+          <div id="mask" style="position:absolute;inset:-4px;background:rgba(0,0,0,.15)"></div>
+        </div>
+        <button id="disabled" disabled onclick="hit('disabled')">Disabled action</button>
+        <button id="free" onclick="hit('free')">Free action</button>
+        <pre id="out">nothing</pre>
+        <script>
+          const log = [];
+          window.hit = (what) => { log.push(what); document.getElementById('out').textContent = log.join(','); };
+        </script>
+        </body></html>
+        """;
+
     private static void TryDelete(string directory)
     {
         try
