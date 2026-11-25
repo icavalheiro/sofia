@@ -186,6 +186,9 @@ never ask in a folder workspace, so the mode is **not** a sandbox: a command can
 outside the folder — the OS sandbox setting (below) remains the only confinement for those.
 
 `browser` (`ToolKind.Browser`) asks in every mode but `full` and `workspace`, like MCP tools.
+The one exception inside `workspace` mode is `browser`'s `upload` action: its `files` are
+treated as touched paths, so a file outside the workspace asks before the page is touched
+(the browser could otherwise send any local file to a website).
 
 "Allow for this session" stores a per-tool rule on the session. Approvals
 requested by subagents appear in the parent conversation.
@@ -327,20 +330,39 @@ for the agent. A remote client only sees the chat screenshots.
   `ServerConfig.DefaultBrowser` default) is the first installed Chromium-family
   engine, else Firefox; asking for a missing engine fails listing what is installed.
 - **Launch:** `BrowserLauncher` starts the Chromium binary itself with
-  `--user-data-dir=<profile> --remote-debugging-port=<free loopback port>` and
-  connects with `ConnectOverCDP(NoDefaults: true, IsLocal: true)`, so the window has
-  no Playwright automation flags and the session drives `browser.Contexts[0]`
-  (an attached browser cannot create contexts). Firefox uses
+  `--user-data-dir=<profile> --remote-debugging-port=0`: Chromium picks a free
+  loopback port and writes it into `<profile>/DevToolsActivePort`, and Sofia connects
+  with `ConnectOverCDP(NoDefaults: true, IsLocal: true)`, so the window has no
+  Playwright automation flags and the session drives `browser.Contexts[0]` (an
+  attached browser cannot create contexts). Firefox uses
   `LaunchPersistentContext(Channel: "moz-firefox")`, which is launch-only: it cannot
   outlive the server.
 - **Profiles:** `<SOFIA_HOME>/browsers/<sessionId>/<engine>/` per conversation and
   engine, so logins survive restarts. The daily-driver profile is never touched
   (Chrome 136+ refuses remote debugging on it and a running Chrome locks it).
-  `<profile>/instance.json` records engine/executable/pid/port/session; at startup
+  `<profile>/instance.json` records engine/executable/pid/port/session and
+  `DevToolsActivePort` is Chromium's own record of the live port, so a lost
+  `instance.json` is recoverable from the profile directory alone (that is why port 0
+  is used instead of an explicit port, which writes no such file). At startup
   `BrowserInstanceStore.Reconcile` attaches windows whose conversation still exists,
   kills windows whose conversation is gone (verifying the pid's executable first) and
   prunes records that point at nothing. Deleting a conversation closes its window and
   removes its profiles (`BrowserCleanupHandler`).
+- **Taking control back:** a window is never opened as a second window for the same
+  profile. `BrowserService.EnsureAsync` tries, in order: the conversation's recorded
+  window, a window still holding its profile (`DevToolsActivePort`), and a launch —
+  and a launch that fails because the profile is locked attaches to the live window
+  instead of retrying blindly. A failed attach never kills a window that still
+  answers on its port. The `browser` tool exposes `windows` (every Sofia window of
+  this data dir with its conversation, engine, pid/port and idle/busy state) and
+  `attach` (take over `latest`, `session:<id>` or `port:<n>`). `BrowserWindows`
+  decides claims: the same conversation or a window whose conversation was deleted is
+  claimable; another conversation's window is claimable only after
+  `BrowserWindows.ClaimGrace` (30 s) without a tool call, and never while a call is in
+  flight — two agents must not drive one page. A claim re-keys the existing session
+  (tabs, console log and emulated viewport stay) and rewrites `instance.json`, so both
+  conversations get their `browser.updated` event. Two server processes sharing a
+  `SOFIA_HOME` see each other's windows and follow the same rule.
 - **Lifetime:** no idle timer. The window closes on the agent's `close` action, when
   the user closes it (`Browser.Disconnected` → publish `open: false`), or when the
   conversation is deleted. Closing the last tab *is* closing the window: the session
@@ -360,7 +382,20 @@ for the agent. A remote client only sees the chat screenshots.
   "take a new snapshot". Other actions: launch, navigate, wait, back/forward/reload
   (history is walked through the page so a back/forward-cache restore does not wait
   for a navigation event that never fires), evaluate, console, tabs/new_tab/switch_tab/
-  close_tab, focus, close.
+  close_tab, focus, attach, windows, upload, close.
+- **Uploads:** the `upload` action (`ref` + `files`, at most 10 files of 25 MB each)
+  attaches local files to a file field in three shapes: a real `<input type=file>`
+  (hidden ones included) is filled with `Locator.SetInputFilesAsync`, so no OS dialog
+  opens; any other element is clicked inside `Page.RunAndWaitForFileChooserAsync`, so
+  the native picker is intercepted instead of being left open on the user's desktop;
+  when no chooser appears the files are rebuilt in the page as `File` objects and
+  dispatched as a `drop` on the element (plus `input`/`change` on a hidden input inside
+  it), which is what react-dropzone-style uploaders listen to. Snapshot marks file
+  inputs with `accept`, `[multiple]` and the already selected file names. Paths are
+  resolved against the workspace cwd and validated before the page is touched; a file
+  outside the workspace raises a permission card even in `workspace` mode
+  (`SessionRun.TouchedPathArgs`/`LeavesWorkspace`), because this is the one browser
+  action that can send a local file to a website.
 - **Console:** `BrowserSession.Attach` subscribes `page.Console`, `page.PageError` and
   `page.Crash` into a `BrowserConsole` buffer per conversation (300 entries, text
   collapsed to one line and capped at 600 chars, location — or the page URL when

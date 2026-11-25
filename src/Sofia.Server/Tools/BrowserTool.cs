@@ -22,7 +22,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
     [
         "launch", "navigate", "snapshot", "screenshot", "viewport", "click", "hover", "type", "select", "press", "scroll",
         "wait", "back", "forward", "reload", "evaluate", "console", "tabs", "new_tab", "switch_tab", "close_tab", "close",
-        "focus",
+        "focus", "attach", "windows", "upload",
     ];
 
     public string Name => "browser";
@@ -39,7 +39,16 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         "charts and images when you can see images, otherwise rely on snapshot. 'viewport' emulates a layout viewport without " +
         "touching the user's window (width/height plus optional mobile/device_scale_factor; call it again without a size to reset), " +
         "so media queries, flex wrapping and screenshots follow the emulated size — use it for responsive/mobile layout checks, " +
-        "because window.resizeTo is a silent no-op in a window the page did not open. 'close' closes the window; until then it stays " +
+        "because window.resizeTo is a silent no-op in a window the page did not open. " +
+        "When the conversation lost its window (a restart, a window opened by another conversation, or a window the user still " +
+        "has open), 'windows' lists the browser windows of this Sofia data dir with their conversation, port and idle state, and " +
+        "'attach' takes one over — target 'session:<id>' for a specific conversation, 'port:<n>' for a specific window, nothing " +
+        "for the most recent claimable one. A window another conversation is driving right now is refused: never open a second " +
+        "window to work around that. " +
+        "'upload' attaches local files to a file field: give 'ref' of the <input type=file> (or of the button that opens the " +
+        "file picker, or of the drop zone) and 'files' (absolute paths, at most 10 files of 25 MB each). Files outside the " +
+        "workspace need the user's approval. " +
+        "'close' closes the window; until then it stays " +
         "open for the user. Prefer web_fetch/web_search for plain reading. " +
         "Console output is recorded for the conversation (console messages, uncaught exceptions and crashes): every call reports the " +
         "errors logged since the previous one, and 'console' returns the stored log filtered by level (error, warning, info or all) " +
@@ -51,7 +60,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         ("action", Schema.Enum("What to do. launch (browser?) · navigate (url, browser?) · snapshot · screenshot (ref?, full_page?) · viewport (width?, height?, mobile?, device_scale_factor?) · " +
             "click (ref) · hover (ref) · type (ref?, text, submit?) · select (ref, value) · press (key, ref?) · scroll (direction up|down|top|bottom, amount?, ref?) · " +
             "wait (seconds? or text?) · back · forward · reload · evaluate (script) · console (level?, limit?) · tabs · new_tab (url?) · switch_tab (tab) · close_tab (tab?) · " +
-            "focus · close.", Actions), true),
+            "focus · attach (target?) · windows · upload (ref?, files) · close.", Actions), true),
         ("url", Schema.String("Address for navigate/new_tab. Bare hosts get https://; plain text becomes a web search."), false),
         ("browser", Schema.Enum("Browser to use for launch/navigate. 'auto' (default) picks the first installed Chrome-family browser; Firefox is experimental.",
             BrowserCatalog.Auto, "chrome", "edge", "brave", "vivaldi", "opera", "chromium", "firefox"), false),
@@ -73,12 +82,18 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
             "error", "warning", "info", "all"), false),
         ("limit", Schema.Integer("How many console entries to return, most recent last (default 50, max 200)."), false),
         ("tab", Schema.Integer("Tab number from the tabs action (0-based)."), false),
+        ("target", Schema.String("Which window the attach action takes over: nothing (the most recent claimable one), 'session:<id>' or 'port:<n>'."), false),
+        ("files", Schema.Array("Absolute paths of the files to attach (upload). At most 10 files of 25 MB each; paths outside the workspace need the user's approval.",
+            Schema.String("Absolute file path.")), false),
         ("saveTo", Schema.String("Optional absolute file path to also save the screenshot to (for post-processing)."), false));
 
     public string Summarize(JsonObject args)
     {
         var action = Args.Optional(args, "action") ?? "";
-        var detail = Args.Optional(args, "url") ?? Args.Optional(args, "ref") ?? Args.Optional(args, "key") ?? Args.Optional(args, "text") ?? Args.Optional(args, "level") ?? "";
+        var detail = Args.Optional(args, "url") ?? Args.Optional(args, "ref") ?? Args.Optional(args, "key") ?? Args.Optional(args, "text") ??
+                     Args.Optional(args, "level") ?? Args.Optional(args, "target") ?? "";
+        if (action == "upload" && BrowserUploads.Paths(args) is { Count: > 0 } files)
+            detail = files.Count == 1 ? Path.GetFileName(files[0]) : $"{files.Count} files ({Path.GetFileName(files[0])}…)";
         return Text.FirstLine($"{action} {detail}".Trim(), 120);
     }
 
@@ -91,6 +106,39 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
         {
             await browser.CloseAsync(rootId);
             return ToolResult.Ok("Browser window closed.");
+        }
+        if (action == "windows")
+        {
+            var windows = browser.Windows();
+            var text = $"{BrowserWindows.Describe(windows, rootId, DateTimeOffset.UtcNow)}\n" +
+                       "Use attach (optionally with target 'session:<id>' or 'port:<n>') to take one over; a window another " +
+                       "conversation is driving right now cannot be claimed.";
+            return ToolResult.Ok(Text.Truncate(text, ctx.Config.MaxToolOutput));
+        }
+        if (action == "attach")
+        {
+            BrowserSession? attached = null;
+            try
+            {
+                var (claimed, report) = await browser.AttachAsync(rootId, ctx.Workspace.Id, Args.Optional(args, "target"), ct);
+                attached = claimed;
+                if (claimed.Pages.Count == 0) await claimed.OpenTabAsync();
+                await claimed.BringToFrontAsync();
+                using var claimScope = await claimed.BeginAgentAsync(ct);
+                return ToolResult.Ok(await DescribeAsync(claimed, $"{Prefix(claimed)}{report}", ctx.Config.MaxToolOutput));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                return ToolResult.Fail(ex.Message);
+            }
+            catch (PlaywrightException ex)
+            {
+                return ToolResult.Fail($"{EnginePrefix(attached)}Could not read the claimed window: {Text.FirstLine(ex.Message, 300)}");
+            }
+            catch (TimeoutException ex)
+            {
+                return ToolResult.Fail($"{EnginePrefix(attached)}Could not read the claimed window: {Text.FirstLine(ex.Message, 300)}");
+            }
         }
 
         BrowserSession session;
@@ -148,7 +196,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                 var report = await session.SetViewportAsync(viewport, ct);
                 return ToolResult.Ok(Text.Truncate($"{Prefix(session)}{report}", ctx.Config.MaxToolOutput));
             }
-            return ToolResult.Ok(await RunAsync(session, action, args, ctx.Config.MaxToolOutput, ct));
+            return ToolResult.Ok(await RunAsync(session, action, args, ctx.Cwd, ctx.Config.MaxToolOutput, ct));
         }
         catch (PlaywrightException ex) when (ex.Message.Contains("Timeout", StringComparison.OrdinalIgnoreCase))
         {
@@ -174,13 +222,17 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
     }
 
     private static string Prefix(BrowserSession session) => $"Browser: {session.EngineId}. ";
+    private static string EnginePrefix(BrowserSession? session) => session is null ? "" : Prefix(session);
 
-    private async Task<string> RunAsync(BrowserSession session, string action, JsonObject args, int maxChars, CancellationToken ct)
+    private async Task<string> RunAsync(BrowserSession session, string action, JsonObject args, string cwd, int maxChars, CancellationToken ct)
     {
         var page = session.Page;
         string done;
         switch (action)
         {
+            case "upload":
+                done = await UploadAsync(session, args, cwd);
+                break;
             case "navigate":
                 await session.GotoAsync(Args.Required(args, "url"));
                 done = "Navigated.";
@@ -290,6 +342,71 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
 
         await SettleAsync(session, ct);
         return await DescribeAsync(session, done, maxChars);
+    }
+
+    /// <summary>
+    /// Attaches local files to a file field. Three shapes are covered: a real <c>&lt;input type=file&gt;</c> (hidden
+    /// ones included — the files are set directly, so no OS dialog opens), a button that opens the native picker
+    /// (intercepted, so the user never gets a modal dialog on their desktop) and a drop zone without any input
+    /// (the files are rebuilt in the page and dispatched as a drag-and-drop).
+    /// </summary>
+    private static async Task<string> UploadAsync(BrowserSession session, JsonObject args, string cwd)
+    {
+        var files = BrowserUploads.Validate(BrowserUploads.Paths(args), cwd);
+        var page = session.Page;
+        var paths = files.Select(file => file.Path).ToList();
+        var summary = string.Join(", ", files.Select(file => $"{file.Name} ({Text.HumanSize((int)file.Size)})"));
+
+        ILocator? target = null;
+        var reference = Args.Optional(args, "ref");
+        if (reference is { Length: > 0 }) target = await TargetAsync(session, args, "upload");
+        else
+        {
+            var input = page.Locator("input[type=file]").First;
+            if (await input.CountAsync() > 0) target = input;
+        }
+
+        if (target is not null)
+        {
+            var kind = await target.EvaluateAsync<string>("el => el.tagName.toLowerCase() + ':' + ((el.type || '').toLowerCase())");
+            if (kind.EndsWith(":file", StringComparison.Ordinal))
+            {
+                await target.SetInputFilesAsync(paths);
+                return $"Attached {summary} to {reference ?? "the file input"}.";
+            }
+
+            // A button (or label) that opens the OS file picker: intercept the chooser so no native dialog is left
+            // open on the user's desktop, and fill it with the files.
+            try
+            {
+                var chooser = await page.RunAndWaitForFileChooserAsync(
+                    () => target.ClickAsync(),
+                    new PageRunAndWaitForFileChooserOptions { Timeout = 5_000 });
+                await chooser.SetFilesAsync(paths);
+                return $"Clicked {reference} and attached {summary} through the file chooser.";
+            }
+            catch (TimeoutException)
+            {
+                // No chooser: the element is a drop zone (or the click did nothing), so drop the files on it.
+            }
+        }
+
+        // Last resort: drop zones (react-dropzone, Dropzone.js…). The files travel base64-encoded and are rebuilt
+        // as File objects inside the page.
+        var payload = new
+        {
+            files = files.Select(file => new
+            {
+                name = file.Name,
+                type = file.Mime,
+                base64 = Convert.ToBase64String(File.ReadAllBytes(file.Path)),
+            }).ToArray(),
+        };
+        var dropTarget = target ?? page.Locator("body").First;
+        var count = await dropTarget.EvaluateAsync<int>(BrowserUploads.DropScript, payload);
+        if (count == 0) throw new ArgumentException($"The page rejected the dropped files ({summary}). Take a snapshot and look for a file input or an upload button.");
+        return $"Dropped {summary} on {reference ?? "the page"} as a drag event with {count} file(s); " +
+               "check the snapshot for the page's own confirmation (a drop zone that listens only to its own handlers ignores it).";
     }
 
     private async Task<ToolResult> ScreenshotAsync(BrowserSession session, JsonObject args)
@@ -546,6 +663,13 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
       const t = (el.type || 'text').toLowerCase();
       if (['checkbox', 'radio'].includes(t)) line += el.checked ? ' [checked]' : ' [unchecked]';
       else if (t === 'password') line += el.value ? ' value="••••"' : '';
+      else if (t === 'file') {
+        const accept = el.getAttribute('accept');
+        if (accept) line += ` accept="${clean(accept, 60)}"`;
+        if (el.multiple) line += ' [multiple]';
+        if (el.files && el.files.length)
+          line += ` [${el.files.length} file(s): ${[...el.files].slice(0, 3).map(f => clean(f.name, 40)).join(', ')}]`;
+      }
       else if (el.value) line += ` value="${clean(el.value, 80)}"`;
       if (el.placeholder && !name.includes(el.placeholder)) line += ` placeholder="${clean(el.placeholder, 40)}"`;
     }

@@ -63,16 +63,6 @@ public sealed class BrowserLauncher(IPlaywright playwright, ILogger log)
         return [.. args];
     }
 
-    /// <summary>A free loopback port for one browser's debug endpoint.</summary>
-    public static int FreeLoopbackPort()
-    {
-        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
-    }
-
     /// <summary>Starts the engine as a real window (or headless) and returns the handle Sofia drives.</summary>
     public async Task<BrowserHandle> LaunchAsync(BrowserEngine engine, string sessionId, string profileDir, bool headless, CancellationToken ct)
     {
@@ -81,10 +71,13 @@ public sealed class BrowserLauncher(IPlaywright playwright, ILogger log)
             engine.Id, sessionId, headless ? "headless" : "windowed", profileDir);
         if (!engine.IsChromium) return await LaunchFirefoxAsync(engine, profileDir, headless, ct);
 
-        var port = FreeLoopbackPort();
-        var process = StartChromium(engine.Path, ChromiumArguments(profileDir, port, headless));
+        // Port 0: Chromium picks a free port and records it in <profile>/DevToolsActivePort, which is what makes
+        // the profile dir alone enough to find this window again (an explicit port writes no such file).
+        BrowserInstanceStore.DeleteDebugPort(profileDir);
+        var process = StartChromium(engine.Path, ChromiumArguments(profileDir, 0, headless));
         try
         {
+            var port = await WaitForDebugPortAsync(process, profileDir, ct);
             await WaitForDevToolsAsync(process, port, ct);
             var browser = await ConnectChromiumAsync(port, profileDir, ct);
             var context = browser.Contexts.Count > 0
@@ -160,6 +153,28 @@ public sealed class BrowserLauncher(IPlaywright playwright, ILogger log)
         };
         foreach (var argument in arguments) psi.ArgumentList.Add(argument);
         return Process.Start(psi) ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
+    }
+
+    /// <summary>
+    /// Reads the port Chromium wrote into <c>&lt;profile&gt;/DevToolsActivePort</c> after starting with
+    /// <c>--remote-debugging-port=0</c>. The file appears slightly after the process does, so it is polled; a
+    /// process that exits first (a profile locked by a live window) is reported instead of waiting the full budget.
+    /// </summary>
+    private static async Task<int> WaitForDebugPortAsync(Process process, string profileDir, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (BrowserInstanceStore.ReadDebugPort(profileDir) is { } port) return port;
+            if (process.HasExited)
+                throw new InvalidOperationException(
+                    $"The browser exited while starting (exit code {process.ExitCode}). " +
+                    "Another window may still be using its profile; close it and try again.");
+            await Task.Delay(100, ct);
+        }
+        throw new InvalidOperationException(
+            "The browser did not write its DevTools port into the profile directory within 20s.");
     }
 
     private static async Task WaitForDevToolsAsync(Process process, int port, CancellationToken ct)

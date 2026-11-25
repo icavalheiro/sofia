@@ -604,17 +604,33 @@ platform install paths (plus `PATH`); `SOFIA_BROWSER_<ID>` (for example
   so cookies and logins survive a restart. The daily-driver profile is never used (Chrome 136+
   refuses remote debugging on it, and a running Chrome holds the profile lock). Deleting a
   conversation closes its window and removes its profiles.
-- **Launch**: Chromium gets `--user-data-dir=<profile> --remote-debugging-port=<free 127.0.0.1 port>`
-  (loopback only, never exposed) plus `--no-first-run --no-default-browser-check
-  --no-service-autorun --disable-features=Translate --remote-allow-origins=*`; Sofia then
-  connects with `ConnectOverCDP(NoDefaults: true)`, so the window carries no Playwright
-  automation flags and uses the default browser context. Firefox is opened with
-  `LaunchPersistentContext(Channel: "moz-firefox")`.
+- **Launch**: Chromium gets `--user-data-dir=<profile> --remote-debugging-port=0` plus
+  `--no-first-run --no-default-browser-check --no-service-autorun
+  --disable-features=Translate --remote-allow-origins=*`; Chromium picks the free loopback
+  port itself and writes it into `<profile>/DevToolsActivePort` (an explicit port writes no
+  such file), and Sofia then connects with `ConnectOverCDP(NoDefaults: true)`, so the window
+  carries no Playwright automation flags and uses the default browser context. Firefox is
+  opened with `LaunchPersistentContext(Channel: "moz-firefox")`.
 - **Re-attach**: `<profile>/instance.json` (`{ engine, executable, pid, port, sessionId, startedAt }`)
-  lets a restarted server re-attach to a window the user still has open. Records whose
-  conversation is gone are killed (only when the pid still runs the recorded executable) and
-  records that point at nothing are pruned. Firefox is launch-only (Playwright owns the
+  lets a restarted server re-attach to a window the user still has open; `DevToolsActivePort`
+  makes the profile directory alone enough, so a lost `instance.json` does not open a second
+  window. Records whose conversation is gone are killed (only when the pid still runs the
+  recorded executable) and records that point at nothing are pruned. A failed attach never
+  kills a window that still answers on its port, and a launch that finds its profile locked
+  attaches to the live window instead of retrying. Firefox is launch-only (Playwright owns the
   process), so it cannot be re-attached.
+- **Taking control back**: the `browser` tool has `windows` (every Sofia window of this data
+  dir with its conversation, engine, pid/port and idle/busy state) and `attach`
+  (`latest` by default, `session:<id>` or `port:<n>`). A window may be claimed by the same
+  conversation, by any conversation when the owning one was deleted, and by another
+  conversation only when no tool call is running and none ran for 30 s; otherwise the call is
+  refused naming the owner. A claim moves the window (tabs, console log and emulated viewport
+  included) to the claiming conversation and publishes `browser.updated` for both. Several
+  server processes sharing a `SOFIA_HOME` see each other's windows and follow the same rule.
+- **Uploads**: `upload` (`ref` + `files`, at most 10 files of 25 MB each) fills a
+  `<input type=file>` directly, intercepts the native picker when the ref is a button, and
+  falls back to a synthetic `drop` for drop-zone uploaders. Paths are resolved against the
+  workspace; a file outside it asks for approval even in `workspace` mode.
 - **Headless**: `SOFIA_BROWSER_HEADLESS=1`, or no display at all (Docker/CI, Linux without
   `DISPLAY`/`WAYLAND_DISPLAY`), starts the same installed browser with `--headless=new`; the
   agent still works through snapshots and screenshots. With no engine installed, the headless

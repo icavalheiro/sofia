@@ -41,11 +41,17 @@ public sealed class BrowserSession : IAsyncDisposable
         _log = log;
     }
 
-    public string Id { get; }
-    public string? WorkspaceId { get; }
+    public string Id { get; private set; }
+    public string? WorkspaceId { get; private set; }
     public string EngineId => _handle.EngineId;
     public string ProfileDir => _handle.ProfileDir;
     public bool Headless => _handle.Headless;
+
+    /// <summary>When the agent last ran a tool call against this window (used by the "idle" ownership rule).</summary>
+    public DateTimeOffset LastAgentCallAt { get; private set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>True while a tool call is running against the window (a claim must not steal it).</summary>
+    public bool Busy => _agentBusy || Gate.CurrentCount == 0;
 
     /// <summary>Serializes agent actions: subagents of one conversation share its window.</summary>
     public SemaphoreSlim Gate { get; } = new(1, 1);
@@ -85,14 +91,12 @@ public sealed class BrowserSession : IAsyncDisposable
         lock (_gate) _pages.Clear();
         _page = null;
         _log.LogInformation("Browser window for session {Session} was closed", Id);
-        // The window is gone, so its re-attach record points at nothing: drop it now instead of leaving a stale pid
-        // behind for the next startup to reconcile (a recycled pid must never be trusted). Only this browser's own
-        // record: a reopen of the same conversation reuses the profile dir and may already have written a new one.
+        // The window is gone, so its re-attach record points at nothing. Drop it only when nothing answers on its
+        // port any more: a transport hiccup disconnects Playwright without closing the window, and deleting the
+        // record then is what used to make the agent open a second window instead of re-attaching.
         try
         {
-            var record = BrowserInstanceStore.Read(_handle.ProfileDir);
-            if (record is null || (_handle.Process is { } process && record.Pid == process.Id))
-                BrowserInstanceStore.Delete(_handle.ProfileDir);
+            BrowserInstanceStore.DeleteIfDead(_handle.ProfileDir, _handle.Process?.Id ?? 0);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -131,8 +135,36 @@ public sealed class BrowserSession : IAsyncDisposable
     {
         await Gate.WaitAsync(ct);
         _agentBusy = true;
+        LastAgentCallAt = DateTimeOffset.UtcNow;
         Publish(open: true, agent: true);
         return new AgentScope(this);
+    }
+
+    /// <summary>
+    /// Hands this window to another conversation (the agent took it over from an idle one). The window, its tabs,
+    /// console buffer and emulated viewport stay; only the owner changes, so the previous conversation is told the
+    /// window is no longer its own and the new one starts listening on its own id.
+    /// </summary>
+    public void Rebind(string sessionId, string? workspaceId)
+    {
+        if (sessionId == Id && workspaceId == WorkspaceId) return;
+        var previous = Id;
+        Publish(open: false);
+        Id = sessionId;
+        WorkspaceId = workspaceId;
+        LastAgentCallAt = DateTimeOffset.UtcNow;
+        try
+        {
+            var record = BrowserInstanceStore.Read(_handle.ProfileDir);
+            if (record is not null && (record.Pid == 0 || _handle.Process is null || record.Pid == _handle.Process.Id))
+                BrowserInstanceStore.Write(_handle.ProfileDir, record with { SessionId = sessionId });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The next start reconciles the record; the window is alive either way.
+        }
+        _log.LogInformation("Browser window {Engine} moved from session {Previous} to {Session}", EngineId, previous, sessionId);
+        Publish(open: true);
     }
 
     private sealed class AgentScope(BrowserSession owner) : IDisposable
@@ -590,6 +622,7 @@ public sealed class BrowserSession : IAsyncDisposable
             process.Dispose();
         }
         BrowserInstanceStore.Delete(_handle.ProfileDir);
+        BrowserInstanceStore.DeleteDebugPort(_handle.ProfileDir);
         Gate.Dispose();
         _viewportGate.Dispose();
     }

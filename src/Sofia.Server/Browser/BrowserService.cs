@@ -32,6 +32,122 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
     public BrowserSession? Find(string sessionId) => _sessions.TryGetValue(sessionId, out var session) ? session : null;
 
     /// <summary>
+    /// Every browser window Sofia launched for this data dir, live or not, with its conversation, debug port and
+    /// idle state. Reading it never opens a window: it walks the recorded profiles and asks their DevTools
+    /// endpoint (the <c>windows</c> action and the refusals use it).
+    /// </summary>
+    public IReadOnlyList<BrowserWindowInfo> Windows()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var tracked = _sessions.Values.ToList();
+        var list = new List<BrowserWindowInfo>();
+        foreach (var (profileDir, instance) in BrowserInstanceStore.Enumerate(BrowsersRoot))
+        {
+            var live = instance.Port > 0 && BrowserInstanceStore.IsDevToolsEndpoint(instance.Port);
+            var session = tracked.FirstOrDefault(s => string.Equals(s.ProfileDir, profileDir, PathComparison));
+            var targets = live ? BrowserWindows.ReadTargets(instance.Port) : [];
+            list.Add(BrowserWindows.Into(profileDir, instance, session, live, now,
+                targets.Count > 0 ? targets[0].Url : null,
+                targets.Count > 0 ? targets[0].Title : null));
+        }
+        return [.. list.OrderByDescending(window => window.LastUsedAt)];
+    }
+
+    /// <summary>
+    /// Takes over a live window for <paramref name="sessionId"/> (the <c>attach</c> action). The target is
+    /// <c>latest</c>, <c>session:&lt;id&gt;</c> or <c>port:&lt;n&gt;</c>; a window another conversation is driving
+    /// is refused so two agents never fight over one page.
+    /// </summary>
+    public async Task<(BrowserSession Session, string Report)> AttachAsync(string sessionId, string? workspaceId, string? target, CancellationToken ct)
+    {
+        var wanted = BrowserWindows.ParseTarget(target);
+        await _launch.WaitAsync(ct);
+        try
+        {
+            // A conversation that already owns a window has nothing to attach to (the caller wanted a specific one).
+            var now = DateTimeOffset.UtcNow;
+            var candidates = Windows().Where(window => wanted.Kind switch
+            {
+                BrowserTargetKind.Session => window.SessionId == wanted.SessionId,
+                BrowserTargetKind.Port => window.Port == wanted.Port,
+                _ => true,
+            }).ToList();
+            if (candidates.Count == 0)
+                throw new InvalidOperationException(
+                    $"No Sofia browser window matching {wanted.Describe()} is recorded for this data dir. " +
+                    $"{BrowserWindows.Describe(Windows(), sessionId, now)}");
+
+            string? refusal = null;
+            foreach (var window in candidates)
+            {
+                if (window.SessionId == sessionId && Find(sessionId) is { } own)
+                    return (own, $"{own.EngineId} window of this conversation is already under control.");
+                var owner = db.Sessions.FindById(window.SessionId);
+                if (!BrowserWindows.CanTakeOver(window, owner is not null, now, out var why))
+                {
+                    refusal ??= why;
+                    continue;
+                }
+                var session = await ClaimAsync(window, sessionId, workspaceId, ct);
+                var page = session.Pages.Count > 0 ? $" showing {session.Page.Url}" : " with no page";
+                return (session, $"Took over the {session.EngineId} window of {window.SessionId}{page} " +
+                                 $"(port {window.Port}{(window.Pid > 0 ? $", pid {window.Pid}" : "")}). It is now this conversation's window.");
+            }
+            throw new InvalidOperationException(refusal ?? $"No Sofia browser window matching {wanted.Describe()} can be claimed.");
+        }
+        finally
+        {
+            _launch.Release();
+        }
+    }
+
+    /// <summary>
+    /// Connects to <paramref name="window"/> and makes it <paramref name="sessionId"/>'s window: the tracked session
+    /// is re-keyed (keeps its tabs, console log and emulated viewport) or a new one is created for the claimed port.
+    /// </summary>
+    private async Task<BrowserSession> ClaimAsync(BrowserWindowInfo window, string sessionId, string? workspaceId, CancellationToken ct)
+    {
+        var tracked = _sessions.Values.FirstOrDefault(s => string.Equals(s.ProfileDir, window.ProfileDir, PathComparison));
+        if (tracked is not null)
+        {
+            _sessions.TryRemove(tracked.Id, out var removed);
+            tracked.Rebind(sessionId, workspaceId);
+            if (removed is not null) _sessions[sessionId] = removed;
+            return _sessions[sessionId];
+        }
+
+        var instance = BrowserInstanceStore.Read(window.ProfileDir) ?? new BrowserInstance
+        {
+            Engine = window.Engine,
+            Port = window.Port,
+            SessionId = window.SessionId,
+            StartedAt = window.StartedAt,
+        };
+        instance = instance with { Port = window.Port, SessionId = sessionId };
+        var engine = BrowserCatalog.Detect().FirstOrDefault(e => e.Id == window.Engine)
+                     ?? new BrowserEngine(window.Engine, BrowserEngine.ChromiumKind, instance.Executable);
+        var launcher = await GetLauncherAsync();
+        var session = await StartSessionAsync(await launcher.AttachChromiumAsync(engine, instance, window.ProfileDir, ct), sessionId, workspaceId);
+        if (!_sessions.TryAdd(sessionId, session))
+        {
+            await session.DisposeAsync();
+            return _sessions[sessionId];
+        }
+        BrowserInstanceStore.Write(window.ProfileDir, new BrowserInstance
+        {
+            Engine = window.Engine,
+            Executable = engine.Path,
+            Pid = window.Pid,
+            Port = window.Port,
+            SessionId = sessionId,
+            StartedAt = window.StartedAt,
+        });
+        session.Publish(open: true);
+        log.LogInformation("Moved the {Engine} window (port {Port}) to session {Session}", window.Engine, window.Port, sessionId);
+        return session;
+    }
+
+    /// <summary>
     /// Returns the conversation's window, opening one when needed. <paramref name="engineId"/> overrides the
     /// configured default ("auto" by default) and is validated against what is installed.
     /// </summary>
@@ -52,37 +168,48 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
             if (engine is null && !headless) throw new InvalidOperationException(BrowserCatalog.MissingMessage(requested));
 
             var session = await TryAttachAsync(sessionId, workspaceId, ct);
+            // The record can be gone while the window is still there (a lost instance.json, a server that died
+            // mid-launch): Chromium's own DevToolsActivePort is enough to take the profile back.
+            var profileDir = ProfileDir(sessionId, engine?.Id ?? "chromium");
+            if (session is null && engine is not { IsChromium: false })
+                session = await TryAttachProfileAsync(profileDir, sessionId, workspaceId, ct);
             if (session is null)
             {
                 var launcher = await GetLauncherAsync();
-                var profileDir = ProfileDir(sessionId, engine?.Id ?? "chromium");
                 Directory.CreateDirectory(profileDir);
-                var handle = engine is null
-                    ? await launcher.LaunchBundledChromiumAsync(profileDir, ct)
-                    : await LaunchAsync(launcher, engine, sessionId, profileDir, headless, ct);
-                session = Track(new BrowserSession(handle, sessionId, workspaceId, bus, log));
+                BrowserHandle? handle = null;
                 try
                 {
-                    await session.StartAsync();
+                    handle = engine is null
+                        ? await launcher.LaunchBundledChromiumAsync(profileDir, ct)
+                        : await LaunchAsync(launcher, engine, sessionId, profileDir, headless, ct);
                 }
-                catch
+                catch (InvalidOperationException ex) when (ex.Message.Contains("exited while starting", StringComparison.Ordinal))
                 {
-                    await session.DisposeAsync();
-                    throw;
+                    // Chromium refused to start because a live window still holds this profile. Attaching to it is
+                    // the only correct answer: never report a second window as the way out.
+                    session = await TryAttachProfileAsync(profileDir, sessionId, workspaceId, ct);
+                    if (session is null)
+                        throw new InvalidOperationException(
+                            $"{ex.Message} Open windows in this data dir: {BrowserWindows.Describe(Windows(), sessionId, DateTimeOffset.UtcNow)}", ex);
                 }
-                // Only a window Sofia started itself can be re-attached after a restart (a CDP debug port).
-                if (handle is { Port: > 0, Process: not null, EnginePath.Length: > 0 })
+                if (handle is not null)
+                {
+                    session = await StartSessionAsync(handle, sessionId, workspaceId);
+                    // Only a window Sofia started itself can be re-attached (it has a CDP debug port).
                     BrowserInstanceStore.Write(profileDir, new BrowserInstance
                     {
                         Engine = handle.EngineId,
                         Executable = handle.EnginePath,
-                        Pid = handle.Process.Id,
+                        Pid = handle.Process?.Id ?? 0,
                         Port = handle.Port,
                         SessionId = sessionId,
                         StartedAt = DateTimeOffset.UtcNow,
                     });
+                }
             }
 
+            if (session is null) throw new InvalidOperationException("The browser window could not be opened.");
             if (!_sessions.TryAdd(sessionId, session))
             {
                 await session.DisposeAsync();
@@ -94,6 +221,54 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
         finally
         {
             _launch.Release();
+        }
+    }
+
+    /// <summary>Tracks a fresh handle and starts its session, disposing the window when the start fails.</summary>
+    private async Task<BrowserSession> StartSessionAsync(BrowserHandle handle, string sessionId, string? workspaceId)
+    {
+        var session = Track(new BrowserSession(handle, sessionId, workspaceId, bus, log));
+        try
+        {
+            await session.StartAsync();
+            return session;
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Connects to a window that still holds <paramref name="profileDir"/>, whatever its record says: this is the
+    /// recovery path for a lost <c>instance.json</c> and for a launch that found its own profile locked.
+    /// </summary>
+    private async Task<BrowserSession?> TryAttachProfileAsync(string profileDir, string sessionId, string? workspaceId, CancellationToken ct)
+    {
+        if (BrowserInstanceStore.ReadDebugPort(profileDir) is not { } port) return null;
+        if (!BrowserInstanceStore.IsDevToolsEndpoint(port)) return null;
+        var instance = BrowserInstanceStore.Read(profileDir) ?? new BrowserInstance
+        {
+            Engine = Path.GetFileName(profileDir),
+            Port = port,
+            SessionId = sessionId,
+        };
+        instance = instance with { Port = port, SessionId = sessionId };
+        var engine = BrowserCatalog.Detect().FirstOrDefault(e => e.Id == instance.Engine)
+                     ?? new BrowserEngine(instance.Engine, BrowserEngine.ChromiumKind, instance.Executable);
+        try
+        {
+            var launcher = await GetLauncherAsync();
+            var handle = await launcher.AttachChromiumAsync(engine, instance, profileDir, ct);
+            var session = await StartSessionAsync(handle, sessionId, workspaceId);
+            log.LogInformation("Re-attached the {Engine} window of session {Session} through its profile", engine.Id, sessionId);
+            return session;
+        }
+        catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException or TimeoutException)
+        {
+            log.LogWarning("Could not attach to the window holding {Profile}: {Error}", profileDir, Text.FirstLine(ex.Message, 200));
+            return null;
         }
     }
 
@@ -218,22 +393,30 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
             var engine = new BrowserEngine(instance.Engine, BrowserEngine.ChromiumKind, instance.Executable);
             try
             {
-                var handle = await launcher.AttachChromiumAsync(engine, instance, profileDir, ct);
-                var session = Track(new BrowserSession(handle, sessionId, workspaceId, bus, log));
-                await session.StartAsync();
+                var session = await StartSessionAsync(handle: await launcher.AttachChromiumAsync(engine, instance, profileDir, ct),
+                    sessionId, workspaceId);
                 log.LogInformation("Re-attached the {Engine} window of session {Session}", instance.Engine, sessionId);
                 return session;
             }
             catch (Exception ex) when (ex is PlaywrightException or InvalidOperationException or TimeoutException)
             {
-                // The record lies (a crashed or unrelated port): reap it so a fresh window can use the profile.
                 log.LogWarning("Could not attach to the recorded {Engine} window (pid {Pid}): {Error}", instance.Engine, instance.Pid, Text.FirstLine(ex.Message, 200));
-                BrowserInstanceStore.Kill(instance, BrowserInstanceStore.ExecutableOfPid);
-                BrowserInstanceStore.Delete(profileDir);
+                // Never kill a window that still answers on its port: a transient CDP failure is not a closed
+                // window, and killing it is exactly how the agent used to lose control of it. Only a record that
+                // points at nothing is dropped, so a fresh window may reuse the profile.
+                if (!BrowserInstanceStore.IsListening(instance.Port))
+                {
+                    BrowserInstanceStore.Kill(instance, BrowserInstanceStore.ExecutableOfPid);
+                    BrowserInstanceStore.Delete(profileDir);
+                }
             }
         }
         return null;
     }
+
+    /// <summary>Windows path comparison (case-insensitive on Windows and macOS).</summary>
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private string ProfileDir(string sessionId, string engineId) =>
         Path.Combine(BrowsersRoot, SafeSegment(sessionId), SafeSegment(engineId));

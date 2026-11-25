@@ -622,6 +622,171 @@ public class BrowserToolTests
         TryDelete(dataDir);
     }
 
+    /// <summary>
+    /// Uploading is the one browser action that moves local files into a web page, so all three shapes pages use
+    /// must work: a real file input, a button that opens the native picker, and a drop zone without any input.
+    /// </summary>
+    [Fact]
+    public async Task Uploads_files_into_an_input_a_chooser_button_and_a_drop_zone()
+    {
+        if (!Enabled) return;
+        Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", "1");
+        using var listener = new HttpListener();
+        var port = Random.Shared.Next(20000, 40000);
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                var ctx = await listener.GetContextAsync();
+                var bytes = Encoding.UTF8.GetBytes(UploadPage);
+                ctx.Response.ContentType = "text/html; charset=utf-8";
+                ctx.Response.ContentLength64 = bytes.Length;
+                await ctx.Response.OutputStream.WriteAsync(bytes);
+                ctx.Response.Close();
+            }
+        });
+
+        var dataDir = Directory.CreateTempSubdirectory("sofia-upload-e2e").FullName;
+        var options = new SofiaOptions { DataDir = dataDir };
+        var first = Path.Combine(dataDir, "report.txt");
+        var second = Path.Combine(dataDir, "logo.png");
+        await File.WriteAllTextAsync(first, "hello upload");
+        await File.WriteAllBytesAsync(second, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02]);
+
+        using (var db = new SofiaDb(options))
+        {
+            await using (var service = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance))
+            {
+                var tool = new BrowserTool(service, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir));
+                var opened = await RunAsync(tool, "ses_upload", new { action = "navigate", url = $"http://127.0.0.1:{port}/" });
+                if (NoBrowser(opened)) return;
+                Assert.False(opened.IsError, opened.Output);
+
+                // A file field shows what it accepts, so the agent picks the right file before uploading.
+                Assert.Contains("accept=\"image/*\"", opened.Output);
+                Assert.Contains("[multiple]", opened.Output);
+
+                var intoInput = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "file-input"), files = new[] { first } });
+                Assert.Contains("Attached report.txt", intoInput);
+                Assert.Contains("avatar:report.txt|12", intoInput);
+                Assert.Contains("[1 file(s): report.txt]", intoInput);
+
+                var throughChooser = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "button \"Choose from computer\""), files = new[] { first } });
+                Assert.Contains("through the file chooser", throughChooser);
+                Assert.Contains("chooser:report.txt|12", throughChooser);
+
+                // A drop zone has no input at all: the files are rebuilt in the page and dispatched as a drop.
+                var dropped = await OkAsync(tool, "ses_upload", new { action = "upload", @ref = RefOf(opened.Output, "button \"Drop files here\""), files = new[] { first, second } });
+                Assert.Contains("Dropped report.txt (12 B), logo.png (10 B)", dropped);
+                Assert.Contains("as a drag event with 2 file(s)", dropped);
+                Assert.Contains("drop:report.txt|12,logo.png|10", dropped);
+
+                await OkAsync(tool, "ses_upload", new { action = "close" });
+            }
+        }
+        listener.Stop();
+        TryDelete(dataDir);
+    }
+
+    /// <summary>
+    /// The user reported the agent losing its window and a second one opening when it tried to assume control again.
+    /// Two things must hold: a lost <c>instance.json</c> is recovered from Chromium's own debug port, and a window
+    /// another conversation owns can be claimed (the <c>attach</c> action) instead of opening a new one.
+    /// </summary>
+    [Fact]
+    public async Task Re_attaches_a_window_whose_record_was_lost_and_comes_back_to_a_live_window()
+    {
+        if (!Enabled) return;
+        Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", "1");
+        var dataDir = Directory.CreateTempSubdirectory("sofia-reattach").FullName;
+        var options = new SofiaOptions { DataDir = dataDir };
+        using (var db = new SofiaDb(options))
+        {
+            await using var service = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance);
+            // A second server process on the same data dir (the restart case). It is disposed last, because a
+            // headless window cannot be closed by anyone but its owner.
+            await using var restarted = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance);
+            var tool = new BrowserTool(service, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir));
+            // Both conversations exist: a live owner is what makes the claim rules apply (a deleted one is an orphan).
+            db.Sessions.Upsert(new Session { Id = "ses_owner", WorkspaceId = "ws_test", Title = "owner" });
+            db.Sessions.Upsert(new Session { Id = "ses_claimer", WorkspaceId = "ws_test", Title = "claimer" });
+
+            var opened = await RunAsync(tool, "ses_owner", new { action = "navigate", url = "about:blank" });
+            if (NoBrowser(opened)) return;
+            Assert.False(opened.IsError, opened.Output);
+
+            var owner = service.Find("ses_owner")!;
+            var profileDir = owner.ProfileDir;
+            var instance = Assert.Single(BrowserInstanceStore.Enumerate(service.BrowsersRoot)).Instance;
+            Assert.True(instance.Port > 0);
+            Assert.True(instance.Pid > 0);
+            // Chromium itself recorded the port in the profile, whatever happens to the record file.
+            Assert.Equal(instance.Port, BrowserInstanceStore.ReadDebugPort(profileDir));
+
+            // The record is gone (a crash between start and write, or a deleted file): the window must still be found.
+            BrowserInstanceStore.Delete(profileDir);
+            var recovered = await restarted.EnsureAsync("ses_owner", null, null, CancellationToken.None);
+            Assert.Equal(instance.Port, BrowserInstanceStore.ReadDebugPort(profileDir));
+            Assert.NotEqual(owner, recovered);
+            Assert.Equal("ses_owner", recovered.Id);
+            var snapshot = await OkAsync(new BrowserTool(restarted, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir)),
+                "ses_owner", new { action = "snapshot" });
+            Assert.Contains("Browser: ", snapshot);
+
+            // Two servers on the same data dir see the same window: the claim is refused while it is in use.
+            var windows = await OkAsync(tool, "ses_claimer", new { action = "windows" });
+            Assert.Contains("ses_owner", windows);
+            using (await owner.BeginAgentAsync(CancellationToken.None))
+            {
+                var refused = await RunAsync(tool, "ses_claimer", new { action = "attach", target = "session:ses_owner" });
+                Assert.True(refused.IsError);
+                Assert.Contains("driving that window right now", refused.Output);
+            }
+
+            // An orphan window (its conversation is gone) may be adopted: no second window, same port.
+            Assert.NotNull(service.Find("ses_owner"));
+            db.Sessions.Delete("ses_owner");
+            var claimed = await OkAsync(tool, "ses_claimer", new { action = "attach", target = "session:ses_owner" });
+            Assert.Contains("Took over", claimed);
+            Assert.Null(service.Find("ses_owner"));
+            var mine = service.Find("ses_claimer");
+            Assert.NotNull(mine);
+            Assert.Equal(owner.ProfileDir, mine!.ProfileDir);
+
+            // Asking again is a no-op, not a second window.
+            var again = await OkAsync(tool, "ses_claimer", new { action = "attach" });
+            Assert.Contains("already under control", again);
+
+            await OkAsync(tool, "ses_claimer", new { action = "close" });
+        }
+        TryDelete(dataDir);
+    }
+
+    private const string UploadPage = """
+        <html><head><title>Upload test</title></head><body>
+        <h1>Upload</h1>
+        <label>Avatar <input id="avatar" type="file" name="avatar" accept="image/*" multiple></label>
+        <button type="button" onclick="document.getElementById('chooser').click()">Choose from computer</button>
+        <input id="chooser" type="file" style="display:none">
+        <div id="drop" role="button" tabindex="0">Drop files here</div>
+        <pre id="out">nothing</pre>
+        <script>
+          const log = [];
+          const show = (who, files) => {
+            log.push(who + ':' + [...files].map(f => f.name + '|' + f.size).join(','));
+            document.getElementById('out').textContent = log.join('\n');
+          };
+          document.getElementById('avatar').addEventListener('change', e => show('avatar', e.target.files));
+          document.getElementById('chooser').addEventListener('change', e => show('chooser', e.target.files));
+          const zone = document.getElementById('drop');
+          zone.addEventListener('dragover', e => e.preventDefault());
+          zone.addEventListener('drop', e => { e.preventDefault(); show('drop', e.dataTransfer.files); });
+        </script>
+        </body></html>
+        """;
+
     private static void TryDelete(string directory)
     {
         try

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text.Json;
 using Sofia.Server.Infrastructure;
@@ -49,7 +50,62 @@ public static class BrowserInstanceStore
 {
     public const string FileName = "instance.json";
 
+    /// <summary>
+    /// Written by Chromium itself into the user data dir when it starts with <c>--remote-debugging-port=0</c>:
+    /// line 1 is the loopback port, line 2 the browser websocket path. It is the only handle on a window whose
+    /// <see cref="FileName"/> record was lost, so it is what makes the profile dir alone enough to re-attach.
+    /// </summary>
+    public const string DebugPortFileName = "DevToolsActivePort";
+
     public static string PathFor(string profileDir) => Path.Combine(profileDir, FileName);
+
+    /// <summary>The debug port Chromium recorded in the profile dir, or null when it is absent or unreadable.</summary>
+    public static int? ReadDebugPort(string profileDir)
+    {
+        try
+        {
+            var path = Path.Combine(profileDir, DebugPortFileName);
+            if (!File.Exists(path)) return null;
+            var first = File.ReadLines(path).FirstOrDefault()?.Trim();
+            return int.TryParse(first, out var port) && port is > 0 and <= 65_535 ? port : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static void DeleteDebugPort(string profileDir)
+    {
+        try
+        {
+            var path = Path.Combine(profileDir, DebugPortFileName);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Chromium overwrites it on the next start; a stale one is caught by the endpoint check.
+        }
+    }
+
+    /// <summary>
+    /// Drops the record of a window that is really gone. Called when the browser disconnected: the record is
+    /// kept while something still answers on its port (a transport hiccup is not a closed window), and a record
+    /// that belongs to another process than <paramref name="pid"/> is never touched.
+    /// </summary>
+    public static void DeleteIfDead(string profileDir, int pid)
+    {
+        var instance = Read(profileDir);
+        if (instance is null)
+        {
+            Delete(profileDir);
+            return;
+        }
+        if (pid > 0 && instance.Pid > 0 && instance.Pid != pid) return;
+        if (IsListening(instance.Port)) return;
+        Delete(profileDir);
+        DeleteDebugPort(profileDir);
+    }
 
     public static void Write(string profileDir, BrowserInstance instance)
     {
@@ -84,19 +140,59 @@ public static class BrowserInstanceStore
         }
     }
 
-    /// <summary>Every recorded window under <c>&lt;dataDir&gt;/browsers/&lt;sessionId&gt;/&lt;engine&gt;/</c>.</summary>
+    /// <summary>
+    /// Every window Sofia launched under <c>&lt;dataDir&gt;/browsers/&lt;sessionId&gt;/&lt;engine&gt;/</c>, taken from
+    /// its <see cref="FileName"/> record. A profile dir that only carries Chromium's own
+    /// <see cref="DebugPortFileName"/> (the record was lost, or the server died between start and write) still
+    /// counts: the port, engine and conversation are recoverable from the directory layout, only pid and
+    /// executable are unknown — which is enough to attach, never to kill.
+    /// </summary>
     public static IReadOnlyList<(string ProfileDir, BrowserInstance Instance)> Enumerate(string browsersRoot)
     {
         var found = new List<(string, BrowserInstance)>();
         if (!Directory.Exists(browsersRoot)) return found;
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var path in Directory.EnumerateFiles(browsersRoot, FileName, SearchOption.AllDirectories))
         {
             var profileDir = Path.GetDirectoryName(path);
             if (profileDir is null) continue;
             var instance = Read(profileDir);
-            if (instance is not null) found.Add((profileDir, instance));
+            if (instance is null) continue;
+            seen.Add(profileDir);
+            found.Add((profileDir, instance));
+        }
+        foreach (var path in Directory.EnumerateFiles(browsersRoot, DebugPortFileName, SearchOption.AllDirectories))
+        {
+            var profileDir = Path.GetDirectoryName(path);
+            if (profileDir is null || !seen.Add(profileDir)) continue;
+            var port = ReadDebugPort(profileDir);
+            if (port is not { } value) continue;
+            var engine = Path.GetFileName(profileDir);
+            var session = Path.GetFileName(Path.GetDirectoryName(profileDir)) ?? "";
+            if (string.IsNullOrWhiteSpace(session)) continue;
+            found.Add((profileDir, new BrowserInstance { Engine = engine, Port = value, SessionId = session }));
         }
         return found;
+    }
+
+    /// <summary>True when the loopback port answers as a Chromium DevTools endpoint (not just any listener).</summary>
+    public static bool IsDevToolsEndpoint(int port)
+    {
+        if (port <= 0 || port > 65_535) return false;
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(700) };
+            using var response = http.GetAsync($"http://127.0.0.1:{port}/json/version").GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode) return false;
+            using var body = response.Content.ReadAsStream();
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.TryGetProperty("webSocketDebuggerUrl", out _);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException
+                                      or OperationCanceledException or NotSupportedException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

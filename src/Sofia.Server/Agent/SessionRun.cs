@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Sofia.Server.Changes;
+using Sofia.Server.Browser;
 using Sofia.Server.Context;
 using Sofia.Server.Data;
 using Sofia.Server.Domain;
@@ -1066,6 +1067,12 @@ public sealed class SessionRun : IToolHost
                 return [];   // unparsable patch: the tool itself reports it; the gate treats it as unknown
             }
         }
+        if (tool.Name == "browser" && Args.Optional(args, "action") is "upload")
+        {
+            // The browser can send a local file to a website, so its upload paths are treated like any other file
+            // path: outside the workspace the call asks for approval, even in `workspace` mode.
+            return BrowserUploads.Paths(args);
+        }
         var single = Args.Optional(args, "path", "file_path", "filePath");
         return string.IsNullOrWhiteSpace(single) ? [] : [single];
     }
@@ -1287,7 +1294,7 @@ public sealed class SessionRun : IToolHost
         // that resolve outside it still ask. A chat workspace has no folder, so it behaves exactly like 'ask'.
         if (mode == "workspace" && Workspace.IsFolder)
         {
-            var outside = tool.Kind is ToolKind.Read or ToolKind.Write && LeavesWorkspace(tool, args, Cwd, Workspace.Path);
+            var outside = tool.Kind is ToolKind.Read or ToolKind.Write or ToolKind.Browser && LeavesWorkspace(tool, args, Cwd, Workspace.Path);
             if (tool.Kind != ToolKind.External && !outside) return null;
         }
         else if (tool.Kind is ToolKind.Read or ToolKind.Network or ToolKind.Interactive or ToolKind.Agent)
