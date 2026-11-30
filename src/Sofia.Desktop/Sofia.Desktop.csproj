@@ -12,6 +12,8 @@
     <RootNamespace>Sofia.Desktop</RootNamespace>
     <AssemblyName>Sofia.Desktop</AssemblyName>
     <Version>0.5.18</Version>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <Copyright>Copyright (C) 2026 Ivan S Cavalheiro</Copyright>
     <ApplicationIcon>..\Sofia.Server\Assets\sofia.ico</ApplicationIcon>
   </PropertyGroup>
 

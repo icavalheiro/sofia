@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/TypeScript-blue.svg" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Vue-blue.svg" alt="Vue" />
   <img src="https://img.shields.io/badge/Vite-cyan.svg" alt="Vite" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0" /></a>
 </p>
 <p align="center">
   <img src="https://flagcdn.com/br.svg" alt="Brazil" height="28" /><br/>
@@ -209,3 +210,23 @@ dotnet publish src/Sofia.Desktop -c Release -r win-x64 --self-contained true -o 
 ## Use Sofia from your editor (ACP)
 
 Sofia ships an ACP bridge (`sofia-acp`) so editors like Zed, JetBrains IDEs and Neovim can drive it over stdio. See `docs/acp.md`.
+
+## License
+
+Sofia is free software: you can redistribute it and/or modify it under the terms
+of the GNU Affero General Public License as published by the Free Software
+Foundation, version 3 of the License. The full text is in [LICENSE](LICENSE).
+
+Sofia is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+The AGPL covers use over a network: if you run a modified Sofia and let other
+people interact with it remotely, you must offer them the corresponding source
+of your version (section 13).
+
+Copyright (C) 2026 Ivan S Cavalheiro.
+
+Third-party dependencies keep their own licenses (MIT, Apache-2.0, BSD, ...);
+they are listed in `src/Sofia.UI/package-lock.json` and in the NuGet restore
+graph.

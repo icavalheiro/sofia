@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Sofia.Acp</RootNamespace>
     <AssemblyName>sofia-acp</AssemblyName>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <Copyright>Copyright (C) 2026 Ivan S Cavalheiro</Copyright>
   </PropertyGroup>
 
   <ItemGroup>

@@ -7,6 +7,8 @@
     <RootNamespace>Sofia.Server</RootNamespace>
     <AssemblyName>Sofia.Server</AssemblyName>
     <Version>0.5.18</Version>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <Copyright>Copyright (C) 2026 Ivan S Cavalheiro</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
     <!-- Reuse the Sofia icon so the server executable shows the Sofia logo in Explorer/taskbar. -->
     <ApplicationIcon>Assets\sofia.ico</ApplicationIcon>

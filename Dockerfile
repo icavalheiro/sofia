@@ -21,6 +21,10 @@ COPY --from=ui /src/src/Sofia.UI/dist/ /out/wwwroot/
 
 # 3. Runtime: server + UI on one port
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+LABEL org.opencontainers.image.title="Sofia" \
+      org.opencontainers.image.description="Local AI harness: ASP.NET Core agent server and Vue web interface" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="https://github.com/icavalheiro/sofia"
 # git powers change tracking and worktrees; curl is used by the healthcheck and to create pairing codes.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git curl ca-certificates \
@@ -29,6 +33,8 @@ RUN apt-get update \
     && chown -R app:app /data /workspaces
 WORKDIR /app
 COPY --from=server /out ./
+# The AGPL requires the license text to travel with the program (section 4).
+COPY LICENSE ./LICENSE
 ENV SOFIA_HOME=/data \
     SOFIA_URLS=http://0.0.0.0:5199
 USER app
