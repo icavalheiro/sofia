@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Sofia.Server</RootNamespace>
     <AssemblyName>Sofia.Server</AssemblyName>
-    <Version>0.5.18</Version>
+    <Version>0.6.0</Version>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <Copyright>Copyright (C) 2026 Ivan S Cavalheiro</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
