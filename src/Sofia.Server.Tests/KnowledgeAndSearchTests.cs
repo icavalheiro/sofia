@@ -254,6 +254,20 @@ public class KnowledgeTests
         Assert.DoesNotContain("<knowledge>", SystemPromptBuilder.Build(agent, workspace, new Session(), [], [], [], (null, null), Shell, null));
     }
 
+    [Fact]
+    public void StatesThatTheHarnessIsInDevelopmentAndAsksForDefectReports()
+    {
+        var agent = Agents.Get("build");
+        var folder = new Workspace { Id = "ws", Name = "w", Kind = "folder", Path = "/repo" };
+        var chat = new Workspace { Id = "ws2", Name = "c", Kind = "chat" };
+        foreach (var workspace in new[] { folder, chat })
+        {
+            var prompt = SystemPromptBuilder.Build(agent, workspace, new Session { Agent = "build" }, [], [], [], (null, null), Shell, null);
+            Assert.Contains("still in development", prompt);
+            Assert.Contains("report it plainly", prompt);
+        }
+    }
+
     private static readonly ShellSpec Shell = new("bash", "bash", command => ["-c", command]);
 }
 

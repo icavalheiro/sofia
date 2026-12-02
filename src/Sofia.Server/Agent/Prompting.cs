@@ -55,6 +55,13 @@ public static class SystemPromptBuilder
         ["ja"] = "Japanese",
     };
 
+    /// <summary>
+    /// Every prompt says the harness is a work in progress: it is true, and it licenses the model to report harness
+    /// defects instead of silently working around them.
+    /// </summary>
+    private const string InDevelopmentNote =
+        "Sofia is still in development: the harness and its tools are under active work, so some of them may be incomplete, slow or buggy.";
+
     /// <summary>The answer language is the UI language unless the user explicitly asks for another one.</summary>
     internal static string LanguageGuideline(string? code)
     {
@@ -90,6 +97,7 @@ public static class SystemPromptBuilder
         {
             sb.AppendLine("You are Sofia, a helpful and knowledgeable assistant. Answer clearly and accurately; use the available tools when they help.");
         }
+        sb.AppendLine(InDevelopmentNote);
 
         if (tools.Count > 0)
         {
@@ -121,6 +129,7 @@ public static class SystemPromptBuilder
             sb.AppendLine("- Use `tasks` to plan multi-step work: create a task list before starting, mark items in_progress as you work and completed when done, and make sure every task is finished (or explicitly skipped) before you finish. Never leave the list with unfinished items you forgot about.");
         if (tools.Any(t => t.Name == "browser"))
             sb.AppendLine("- The `browser` tool opens a real browser window on the server's desktop: the user can click, type and scroll in it while you work, so read the snapshot before acting, use refs from the latest snapshot only, and re-snapshot after the user may have moved. If a page needs a login, captcha or other personal input, ask the user to do it in that window instead of guessing; `screenshot` is how you see the page. For responsive or mobile layout checks use the `viewport` action (emulated layout viewport; screenshots and media queries follow it) — `window.resizeTo` is a no-op in a window the page did not open.");
+        sb.AppendLine("- Sofia is a work in progress, so the harness and its tools can fail. When a tool, a tool result or harness behavior looks broken, truncated, inconsistent or misleading, report it plainly instead of silently retrying or working around it: state what you ran, what happened and what you expected, in your reply to the user (as a subagent, in the report you return to your caller).");
         sb.AppendLine("- Be concise. Show file paths clearly. Format replies in Markdown.");
         sb.AppendLine(LanguageGuideline(session.Language));
         sb.AppendLine("</guidelines>");
