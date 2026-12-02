@@ -348,6 +348,19 @@ for the agent. A remote client only sees the chat screenshots.
   kills windows whose conversation is gone (verifying the pid's executable first) and
   prunes records that point at nothing. Deleting a conversation closes its window and
   removes its profiles (`BrowserCleanupHandler`).
+- **Profile retention:** a profile is a whole user data dir (cache, shader caches,
+  Chrome's own model downloads), so each one reaches hundreds of megabytes and the
+  directory outgrows the database. `BrowserProfileSweep` therefore reaps them after
+  reconciliation and every six hours (`BrowserStartupService`): a first-level
+  `browsers/<key>` directory is removed recursively when no conversation owns it
+  (including leftovers that never were one) or when its newest hot file
+  (`instance.json`, `DevToolsActivePort`, `Default/History`, `Default/Network/Cookies`,
+  `Default/Preferences`, Firefox's `places.sqlite`/`prefs.js`, falling back to the
+  directory time) is older than `SofiaOptions.BrowserProfileDays` (default 7,
+  `Sofia__BrowserProfileDays`; zero or negative disables it). A directory a live window
+  holds (tracked session, running pid with the same executable, or an answering
+  DevTools port) is never touched, and the sweep is skipped when the conversation list
+  cannot be read, because every directory would then look orphaned.
 - **Taking control back:** a window is never opened as a second window for the same
   profile. `BrowserService.EnsureAsync` tries, in order: the conversation's recorded
   window, a window still holding its profile (`DevToolsActivePort`), and a launch —

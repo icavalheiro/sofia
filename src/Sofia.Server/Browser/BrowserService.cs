@@ -335,6 +335,51 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
     }
 
     /// <summary>
+    /// Removes the profile directories that nobody will use again: those whose conversation no longer exists (a
+    /// directory deleted while the server was down, a leftover probe dir) and those unused for
+    /// <see cref="SofiaOptions.BrowserProfileDays"/> days. A directory a live window holds is never touched, and the
+    /// sweep is skipped entirely when the conversation list cannot be read (every directory would look orphaned).
+    /// </summary>
+    /// <param name="sessions">
+    /// Conversations known to exist; null reads them from the store, which is what the periodic sweep does.
+    /// </param>
+    public async Task<BrowserProfileSweepResult> SweepProfilesAsync(IReadOnlySet<string>? sessions = null, CancellationToken ct = default)
+    {
+        var days = options.BrowserProfileDays;
+        if (days <= 0) return BrowserProfileSweepResult.Nothing;
+        if (sessions is null)
+        {
+            try
+            {
+                sessions = db.Sessions.FindAll().Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            }
+            catch (Exception ex)
+            {
+                // Fail closed: without the conversation list every profile looks orphaned.
+                log.LogWarning(ex, "Skipped the browser profile sweep: the conversation list could not be read");
+                return BrowserProfileSweepResult.Nothing;
+            }
+        }
+
+        var known = sessions;
+        var tracked = _sessions.Keys.ToHashSet(StringComparer.Ordinal);
+        var root = BrowsersRoot;
+        var retention = TimeSpan.FromDays(days);
+        var result = await Task.Run(() => BrowserProfileSweep.Sweep(
+            root,
+            retention,
+            key => known.Contains(key),
+            key => tracked.Contains(key) || BrowserProfileSweep.IsLiveWindowHeld(Path.Combine(root, key))), ct);
+
+        if (result.Deleted.Count > 0)
+            log.LogInformation("Removed {Count} idle browser profiles ({Size}), kept {Live} live and {Recent} recent",
+                result.Deleted.Count, Text.HumanSize(result.FreedBytes), result.KeptLive, result.KeptRecent);
+        foreach (var key in result.Failed)
+            log.LogDebug("Could not delete the browser profile of {Key}; the next sweep retries it", key);
+        return result;
+    }
+
+    /// <summary>
     /// Startup reconciliation: re-attach windows the user still has open, kill the ones whose conversation is gone
     /// (verifying the pid first) and forget records that point at nothing.
     /// </summary>
@@ -368,6 +413,8 @@ public sealed class BrowserService(SofiaDb db, SofiaOptions options, IEventBus b
                 log.LogWarning("Could not re-attach the {Engine} window of session {Session}: {Error}", attach.Engine, attach.SessionId, Text.FirstLine(ex.Message, 200));
             }
         }
+        // Reattached windows are tracked now, so a profile that is still in use survives the sweep below.
+        await SweepProfilesAsync(live, ct);
         return result;
     }
 
@@ -469,20 +516,48 @@ public sealed class BrowserCleanupHandler(BrowserService browser) : IEventHandle
         e.Type == EventTypes.SessionDeleted && e.SessionId is not null ? browser.ForgetAsync(e.SessionId) : Task.CompletedTask;
 }
 
-/// <summary>Re-attaches (or reaps) the browser windows left over from a previous server run.</summary>
+/// <summary>
+/// Re-attaches (or reaps) the browser windows left over from a previous server run and keeps the profile directory in
+/// check: the first sweep runs right after reconciliation, then every few hours, because a long-lived server would
+/// otherwise only reap profiles when a conversation is deleted.
+/// </summary>
 public sealed class BrowserStartupService(BrowserService browser, ILogger<BrowserStartupService> log) : BackgroundService
 {
+    /// <summary>A profile is a user data dir, so the sweep is cheap (a handful of stats) but never urgent.</summary>
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromHours(6);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Let the server finish starting: this must never delay the first request.
         await Task.Yield();
         try
         {
+            // Reconciliation ends with the first profile sweep.
             await browser.ReconcileAsync(stoppingToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log.LogWarning(ex, "Could not reconcile the browser windows left by the previous run");
+        }
+
+        using var timer = new PeriodicTimer(SweepInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try
+                {
+                    await browser.SweepProfilesAsync(ct: stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogWarning(ex, "Could not reap the idle browser profiles");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            /* shutting down */
         }
     }
 }

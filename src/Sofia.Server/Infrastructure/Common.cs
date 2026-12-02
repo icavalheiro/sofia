@@ -22,6 +22,13 @@ public sealed class SofiaOptions
     public string AgentsDir => Path.Combine(DataDir, "agents");
     public string GlobalAgentsFile => Path.Combine(DataDir, "AGENTS.md");
 
+    /// <summary>
+    /// Days an idle browser profile is kept before it is removed (default 7); zero or negative keeps every profile.
+    /// A profile is a full user data dir, so they grow into hundreds of megabytes each; set it through the
+    /// <c>Sofia</c> configuration section (<c>Sofia__BrowserProfileDays</c>) to keep cookies longer.
+    /// </summary>
+    public int BrowserProfileDays { get; set; } = 7;
+
     public static string DefaultDataDir()
     {
         var env = Environment.GetEnvironmentVariable("SOFIA_HOME");
