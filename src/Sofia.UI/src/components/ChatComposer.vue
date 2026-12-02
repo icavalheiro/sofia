@@ -338,6 +338,21 @@ function onFilesPicked(event: Event): void {
   input.value = '' // allow re-picking the same file
 }
 
+/**
+ * Next free number for `pasted-<kind>-<n>.<ext>`, counting the attachments already in the
+ * composer: every paste event starts a fresh counter, so without this each batch (and each
+ * single image pasted after another) would be called `pasted-image-1.png` again.
+ */
+function nextPasteIndex(): number {
+  let max = 0
+  const pattern = /^pasted-(?:image|video)-(\d+)\.[^.]+$/i
+  for (const a of state.attachments) {
+    const match = pattern.exec(a.name)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return max + 1
+}
+
 /** Handles Ctrl+V of images/videos from the clipboard: attach + insert a tag. */
 function onPaste(event: ClipboardEvent): void {
   const items = event.clipboardData?.items
@@ -345,7 +360,8 @@ function onPaste(event: ClipboardEvent): void {
 
   const files: File[] = []
   const tags: string[] = []
-  let n = 0
+  // Images and videos share the sequence, so one paste of mixed files still numbers 1, 2, 3…
+  let n = nextPasteIndex()
 
   for (const item of Array.from(items)) {
     if (item.kind !== 'file') continue
@@ -356,10 +372,10 @@ function onPaste(event: ClipboardEvent): void {
     const blob = item.getAsFile()
     if (!blob) continue
 
-    n += 1
     const ext = (type.split('/')[1] || 'bin').split('+')[0]
     const word = isImage ? 'image' : 'video'
     const name = `pasted-${word}-${n}.${ext}`
+    n += 1
     files.push(new File([blob], name, { type }))
     tags.push(`[${word}:${name}]`)
   }
@@ -370,17 +386,25 @@ function onPaste(event: ClipboardEvent): void {
   insertTagsAtCursor(tags.join(' '))
 }
 
+/**
+ * Caret of an insertion whose DOM splice has not landed yet. One paste gesture can arrive as
+ * several `paste` events in a row, and each one would otherwise read the still-stale DOM
+ * selection and prepend its tags before the previous batch.
+ */
+let pendingCaret: number | null = null
+
 function insertTagsAtCursor(text: string): void {
   const el = textarea.value
   const insertion = `${text} `
-  const pos = el?.selectionStart ?? state.composerText.length
+  const pos = pendingCaret ?? el?.selectionStart ?? state.composerText.length
   state.composerText =
     state.composerText.slice(0, pos) + insertion + state.composerText.slice(pos)
+  pendingCaret = pos + insertion.length
   nextTick(() => {
-    if (el) {
-      const caret = pos + insertion.length
-      el.selectionStart = el.selectionEnd = caret
-    }
+    // Several queued insertions collapse into one flush: the last caret wins.
+    const caret = pendingCaret ?? pos + insertion.length
+    if (el) el.selectionStart = el.selectionEnd = caret
+    pendingCaret = null
     autoResize()
   })
 }
