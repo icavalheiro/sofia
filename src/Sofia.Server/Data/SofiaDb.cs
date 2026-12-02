@@ -21,8 +21,22 @@ public sealed class SofiaDb : IDisposable
     private readonly SqliteConnection? _keeper;
     private readonly bool _pooling;
     private readonly object _seqGate = new();
+    private readonly object _compactGate = new();
+    private readonly CancellationTokenSource _shutdown = new();
     private long _seq;
     private DateTime _lastCompactUtc = DateTime.MinValue;
+    private Task _vacuum = Task.CompletedTask;
+
+    /// <summary>Deletes arrive in bursts; one VACUUM per window is enough.</summary>
+    private static readonly TimeSpan CompactDebounce = TimeSpan.FromSeconds(10);
+
+    /// <summary>A VACUUM rewrites the whole file, so it only pays off once enough pages are free.</summary>
+    private const long MinFreePages = 100;
+
+    private const long MinFreePercent = 5;
+
+    /// <summary>How long <see cref="Dispose"/> waits for a running VACUUM to abandon its work.</summary>
+    private static readonly TimeSpan DisposeWait = TimeSpan.FromSeconds(10);
 
     public SofiaDb(SofiaOptions options, ILogger<SofiaDb>? log = null) : this(options.DbPath, log) { }
 
@@ -183,24 +197,90 @@ public sealed class SofiaDb : IDisposable
     /// <summary>
     /// Reclaims free pages. Unlike LiteDB, SQLite only needs <c>VACUUM</c>: there is no rebuild, no marker file and no
     /// `-temp`/`-backup` copies to clean up.
+    /// <para>
+    /// This only <em>requests</em> the shrink: a VACUUM rewrites the whole file (seconds on a gigabyte database), so it
+    /// never runs inside the request that deleted the rows — that used to stall the caller and every other writer.
+    /// </para>
     /// </summary>
     public void Compact()
     {
-        // Debounce: a burst of deletes (e.g. "delete all archived") must not vacuum the file N times.
-        if ((DateTime.UtcNow - _lastCompactUtc).TotalSeconds < 10) return;
-        _lastCompactUtc = DateTime.UtcNow;
+        // An in-memory database has no file to shrink.
+        if (!_pooling) return;
+        lock (_compactGate)
+        {
+            if (DateTime.UtcNow - _lastCompactUtc < CompactDebounce) return;
+            _lastCompactUtc = DateTime.UtcNow;
+            if (!_vacuum.IsCompleted) return;
+            if (!WorthVacuuming()) return;
+            _vacuum = Task.Run(VacuumAsync);
+        }
+    }
+
+    /// <summary>True when the file holds enough free pages to pay for a rewrite (see the <c>MinFree*</c> constants).</summary>
+    internal static bool NeedsVacuum(long freePages, long pageCount) =>
+        freePages >= MinFreePages && freePages * 100 >= pageCount * MinFreePercent;
+
+    /// <summary>The requested (or finished) background shrink; tests await it instead of sleeping.</summary>
+    internal Task PendingShrink()
+    {
+        lock (_compactGate) return _vacuum;
+    }
+
+    /// <summary>Free and total page counts, read without the write gate (both pragmas are metadata only).</summary>
+    private (long Free, long Total)? PageCounts()
+    {
         try
         {
-            _writeGate.Wait();
+            using var ctx = _contexts.CreateDbContext();
+            var connection = ctx.Database.GetDbConnection();
+            ctx.Database.OpenConnection();
             try
             {
-                using var ctx = _contexts.CreateDbContext();
-                ctx.Database.ExecuteSqlRaw("VACUUM;");
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT (SELECT freelist_count FROM pragma_freelist_count), (SELECT page_count FROM pragma_page_count)";
+                using var reader = command.ExecuteReader();
+                return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1)) : null;
+            }
+            finally
+            {
+                ctx.Database.CloseConnection();
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.LogDebug(ex, "Could not read the page counts; skipping the database shrink");
+            return null;
+        }
+    }
+
+    private bool WorthVacuuming()
+    {
+        if (PageCounts() is not { } counts) return false;
+        if (NeedsVacuum(counts.Free, counts.Total)) return true;
+        _log?.LogDebug("Database shrink skipped: {Free} of {Total} pages are free", counts.Free, counts.Total);
+        return false;
+    }
+
+    /// <summary>The shrink itself: background, best effort, cancelled on shutdown.</summary>
+    private async Task VacuumAsync()
+    {
+        var token = _shutdown.Token;
+        try
+        {
+            await _writeGate.WaitAsync(token);
+            try
+            {
+                await using var ctx = await _contexts.CreateDbContextAsync(token);
+                await ctx.Database.ExecuteSqlRawAsync("VACUUM;", token);
             }
             finally
             {
                 _writeGate.Release();
             }
+        }
+        catch (OperationCanceledException)
+        {
+            /* shutting down */
         }
         catch (Exception ex)
         {
@@ -211,6 +291,10 @@ public sealed class SofiaDb : IDisposable
 
     public void Dispose()
     {
+        // Stop a pending VACUUM before the gate and the context factory go away.
+        try { _shutdown.Cancel(); } catch (ObjectDisposedException) { }
+        try { _vacuum.Wait(DisposeWait); } catch { /* best effort on shutdown */ }
+        _shutdown.Dispose();
         _writeGate.Dispose();
         // Dropping the keeper closes the last connection of an in-memory database, which erases it.
         _keeper?.Dispose();

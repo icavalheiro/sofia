@@ -238,7 +238,8 @@ function toggleArchive(ws: Ws): void {
 /** Conversation waiting for the delete confirmation (null = modal closed). */
 const pendingDelete = ref<{ conv?: Conv; all?: Conv[]; workspace: Ws } | null>(null)
 const deleteBtn = ref<HTMLButtonElement | null>(null)
-const deleting = ref(false)
+/** Last delete failure, shown above the tree; a delete never keeps the UI waiting. */
+const deleteError = ref('')
 
 function askDelete(conv: Conv, ws: Ws): void {
   playSound('click')
@@ -253,21 +254,29 @@ function askDeleteAllArchived(ws: Ws): void {
 }
 
 function closeDelete(): void {
-  if (deleting.value) return
   pendingDelete.value = null
 }
 
-async function confirmDelete(): Promise<void> {
+/**
+ * Confirming closes the modal and drops the rows at once: the tree never waits for
+ * the server (which shrinks the database on its own time) and the UI stays usable.
+ */
+function confirmDelete(): void {
   const target = pendingDelete.value
-  if (!target || deleting.value) return
-  deleting.value = true
-  let err: unknown
-  for (const c of target.all ?? (target.conv ? [target.conv] : [])) {
-    err = (await deleteConversation(c.id)) || err
-  }
-  deleting.value = false
-  if (!err) playSound('select')
   pendingDelete.value = null
+  if (!target) return
+  playSound('select')
+  deleteError.value = ''
+  const rows = target.all ?? (target.conv ? [target.conv] : [])
+  void (async () => {
+    let err = ''
+    for (const c of rows) err = (await deleteConversation(c.id)) || err
+    if (!err) return
+    deleteError.value = err
+    window.setTimeout(() => {
+      if (deleteError.value === err) deleteError.value = ''
+    }, 8000)
+  })()
 }
 
 async function archive(conv: Conv): Promise<void> {
@@ -643,6 +652,7 @@ useShortcut('session.next', () => stepSession(1))
       <button class="add-btn" type="button" @click="playSound('click'); submitAdd()">{{ t('nav.add') }}</button>
     </div>
     <p v-if="addError" class="add-error">{{ addError }}</p>
+    <p v-if="deleteError" class="add-error" role="status">{{ deleteError }}</p>
 
     <div class="workspaces">
       <template v-for="section in sections" :key="section.key">
@@ -900,14 +910,13 @@ useShortcut('session.next', () => stepSession(1))
           </p>
           <p class="conv-del-text">{{ pendingDelete.all ? t('conv.deleteAllBody') : t('conv.deleteBody') }}</p>
           <div class="conv-del-actions">
-            <button class="conv-del-btn" type="button" :disabled="deleting" @click="closeDelete">
+            <button class="conv-del-btn" type="button" @click="closeDelete">
               {{ t('conv.cancel') }}
             </button>
             <button
               ref="deleteBtn"
               class="conv-del-btn conv-del-btn--danger"
               type="button"
-              :disabled="deleting"
               @click="confirmDelete"
             >
               {{ t('conv.deleteConfirm') }}

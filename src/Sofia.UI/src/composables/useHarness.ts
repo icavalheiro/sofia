@@ -828,6 +828,9 @@ if ( typeof window !== 'undefined' )
 
 // --- live events --------------------------------------------------------------
 
+/** Conversations whose DELETE is still in flight: their events must not bring the row back. */
+const pendingDeletion = new Set<string>();
+
 function removeConversation ( id: string ): void
 {
   for ( const ws of state.workspaces )
@@ -876,6 +879,8 @@ function handleEvent ( event: SofiaEvent ): void
     case 'session.created':
     case 'session.updated': {
       const s = event.data as SessionDto;
+      // Its DELETE is already in flight: re-adding the row would make it flicker back.
+      if ( s?.id && pendingDeletion.has( s.id ) ) break;
       const ws = findWorkspace( s?.workspaceId ?? event.workspaceId ?? '' );
       if ( !ws )
       {
@@ -1318,19 +1323,29 @@ export function useHarness ()
     return null;
   }
 
-  /** Removes a conversation for good (messages, snapshots and children too). */
+  /**
+   * Removes a conversation for good (messages, snapshots and children too).
+   * The row leaves the sidebar first: deleting must never make the UI wait for the
+   * server, which shrinks the database file on its own time.
+   */
   async function deleteConversation ( conversationId: string ): Promise<string | null>
   {
+    pendingDeletion.add( conversationId );
+    removeConversation( conversationId );
     try
     {
       await api( 'DELETE', `/api/sessions/${ conversationId }` );
+      return null;
     } catch ( e )
     {
       state.error = errorText( e );
+      // The server still has it: take the tree back from it instead of keeping a lie on screen.
+      void loadWorkspaces();
       return state.error;
+    } finally
+    {
+      pendingDeletion.delete( conversationId );
     }
-    removeConversation( conversationId );
-    return null;
   }
 
   /** Selects the first conversation of a workspace, creating one if needed. */
