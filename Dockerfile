@@ -20,7 +20,7 @@ RUN dotnet publish src/Sofia.Server/Sofia.Server.csproj -c Release -o /out --no-
 COPY --from=ui /src/src/Sofia.UI/dist/ /out/wwwroot/
 
 # 3. Runtime: server + UI on one port
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 LABEL org.opencontainers.image.title="Sofia" \
       org.opencontainers.image.description="Local AI harness: ASP.NET Core agent server and Vue web interface" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
