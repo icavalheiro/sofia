@@ -118,7 +118,7 @@ public static class SystemPromptBuilder
             sb.AppendLine("- After changing code, verify it (build/test) when that is cheap.");
         }
         if (tools.Any(t => t.Name == "task"))
-            sb.AppendLine("- Delegate independent research to subagents with `task`; several task calls in one response run in parallel. Use `task {background:true}` for long work and the `agents` tool (list/send/wait/interrupt) to manage them.");
+            sb.AppendLine("- Delegate independent research to subagents with `task`; several task calls in one response run in parallel. Use `task {background:true}` for long work and the `agents` tool (list/send/wait/interrupt) to manage them — or `wait {agents:[<ids>]}` / `wait {agents:[]}` to block until those subagents finish and read their reports.");
         if (tools.Any(t => t.Name == "question"))
             sb.AppendLine("- Ask the user with the `question` tool only when a decision is genuinely ambiguous.");
         if (tools.Any(t => t.Name == "notes"))

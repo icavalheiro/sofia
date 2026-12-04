@@ -237,6 +237,17 @@ adds a hidden note (`<agent_mentions>`, stored as the message's `expanded` text)
 asking the model to delegate to that agent through `task`; the user's text is
 shown unchanged.
 
+`task {background:true}` starts the child run and returns its id at once. The
+`agents` tool — auto-added whenever an agent has `task` — lists those runs with
+their status, sends a follow-up (`send`), interrupts them (`interrupt`) and waits
+for them (`wait` with `ids`/`any`/`timeout`); when a background subagent finishes,
+the parent gets a notice carrying its report (queued as a hidden prompt while the
+parent is mid-run). The `wait` tool covers the same ground so the model does not
+have to remember two names: `wait {seconds:N}` sleeps, while `wait {agents:[ids]}`
+(`agents: []` = every tracked subagent, plus the optional `any`/`timeout`) blocks
+on the same `SessionRun.WaitSubagentsAsync` and returns one `[id] done: <report>`
+/ `still running` line per subagent.
+
 ### Compaction
 
 When context use crosses the threshold (or on `/compact`), older messages are
