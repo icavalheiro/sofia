@@ -193,17 +193,15 @@ function notify(text: string): void {
   }, 2600)
 }
 
-/** Opens the workspace folder on the server machine (file manager / VS Code / native terminal). */
-async function openIn(app: 'folder' | 'vscode' | 'terminal'): Promise<void> {
+/** Opens the workspace folder on the server machine (file manager / native terminal). */
+async function openIn(app: 'folder' | 'terminal'): Promise<void> {
   if (!directory.value) return
   try {
     await api('POST', '/api/open', { path: directory.value, app })
     notify(
       app === 'folder'
         ? 'Opened the folder in the file manager.'
-        : app === 'vscode'
-          ? 'Opened the folder in VS Code.'
-          : 'Opened the folder in a terminal.',
+        : 'Opened the folder in a terminal.',
     )
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e))
@@ -304,10 +302,6 @@ async function copyPath(): Promise<void> {
         <button class="rp-action" type="button" :disabled="!directory" @click="openIn('folder')">
           <SofiaIcon name="folderOpen" :size="'0.95rem'" />
           {{ t('panel.openFolder') }}
-        </button>
-        <button class="rp-action" type="button" :disabled="!directory" @click="openIn('vscode')">
-          <SofiaIcon name="code" :size="'0.95rem'" />
-          {{ t('panel.openVscode') }}
         </button>
         <button class="rp-action" type="button" :disabled="!directory" @click="openIn('terminal')">
           <SofiaIcon name="terminal" :size="'0.95rem'" />

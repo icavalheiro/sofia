@@ -6,6 +6,7 @@ import { useSettings } from '@/composables/useSettings'
 import { useSound } from '@/composables/useSound'
 import { sessionBadge as liveBadge } from '@/composables/useSessionStatus'
 import { useI18n } from '@/i18n'
+import { api } from '@/services/sofia'
 import { LANGUAGES } from '@/types'
 import SofiaIcon from '@/components/SofiaIcon.vue'
 import SessionPopover from '@/components/SessionPopover.vue'
@@ -45,6 +46,22 @@ const chatLlmStatus = computed<string>(() => {
 
 /** Chat groups aren't backed by a folder, so they show a "Chat" tag instead. */
 const isChatGroup = computed(() => activeWorkspace.value?.kind === 'chat')
+
+// --- workspace quick action ------------------------------------------------
+/** Folder of the active workspace ('' for chat groups), opened by the action below. */
+const directory = computed(() => (activeWorkspace.value?.kind === 'folder' ? activeWorkspace.value.path : ''))
+/** Last failure of the "open in VS Code" action, shown as the button's tooltip. */
+const openError = ref('')
+
+async function openInVscode(): Promise<void> {
+  if (!directory.value) return
+  try {
+    await api('POST', '/api/open', { path: directory.value, app: 'vscode' })
+    openError.value = ''
+  } catch (e) {
+    openError.value = e instanceof Error ? e.message : String(e)
+  }
+}
 
 // --- language picker --------------------------------------------------------
 const langOpen = ref(false)
@@ -125,6 +142,18 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <!-- Opens the workspace folder in VS Code (moved here from the right panel). -->
+      <button
+        class="panel-toggle"
+        type="button"
+        :title="openError || t('panel.openVscode')"
+        :aria-label="t('panel.openVscode')"
+        :disabled="!directory"
+        @click="playSound('click'); openInVscode()"
+      >
+        <SofiaIcon name="code" :size="'1rem'" />
+      </button>
+
       <!-- Session actions: compact / revert-clear / stats / export / import. -->
       <SessionPopover />
 
@@ -169,7 +198,9 @@ onBeforeUnmount(() => {
   font-weight: 650;
   letter-spacing: -0.01em;
   color: var(--sofia-text);
-  flex-shrink: 0;
+  /* Shrink (and ellipsize) before the action buttons, which must stay reachable. */
+  flex-shrink: 1;
+  min-width: 0;
   max-width: 60%;
 }
 
@@ -180,14 +211,25 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   color: var(--sofia-text-faint);
   min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
 }
 
 .crumb-name {
   color: var(--sofia-text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .crumb-path {
   opacity: 0.8;
+  /* Ellipsize instead of hard-clipping when the header runs out of room. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* "Chat" tag shown instead of a path for folder-less chat groups. */
@@ -269,6 +311,11 @@ onBeforeUnmount(() => {
   border-color: var(--sofia-primary);
   background: var(--sofia-primary-soft);
   color: var(--sofia-primary);
+}
+
+.panel-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* --- language picker ----------------------------------------------------- */
