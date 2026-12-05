@@ -20,7 +20,23 @@ public sealed record PromptInput(
     string? PermissionMode = null,
     string? ReasoningMode = null,
     string? Language = null,
-    List<SessionReference>? References = null);
+    List<SessionReference>? References = null,
+    List<EditorContextInput>? EditorContext = null);
+
+/// <summary>
+/// An editor selection the user chose to send with a prompt (from the composer's editor strip). <c>Text</c> is optional:
+/// when it is empty the server takes the selection from the live editor state, so the code always matches what the user
+/// is looking at (and unsaved buffers are included).
+/// </summary>
+public sealed record EditorContextInput(
+    string Path,
+    int StartLine = 1,
+    int EndLine = 1,
+    string? Text = null,
+    string? LanguageId = null,
+    bool Dirty = false,
+    string? EditorId = null,
+    string? EditorName = null);
 
 public sealed class ConflictException(string message) : Exception(message);
 
@@ -119,8 +135,14 @@ public sealed class AgentService(RunServices services, CommandService commands, 
             expandedText = $"{(expandedText ?? input.Text).TrimEnd()}\n\n<session_references>\n{refs}\nThe user referenced past sessions above. When the request depends on them, read each one with the `session_read` tool (sessionId: the reference's id) before answering.\n</session_references>";
         }
         if (expandedText is null) expandedText = ExpandPrompt(session, workspace, input.Text);
+        var editorContext = ResolveEditorContext(workspace, input.EditorContext);
+        if (editorContext.Count > 0)
+            expandedText = $"{(expandedText ?? input.Text).TrimEnd()}\n\n{Ide.EditorContextFormat.Block(editorContext)}";
 
-        var prompt = new PendingPrompt(Ids.New("msg"), "prompt", input.Text.Trim(), expandedText, attachments);
+        var prompt = new PendingPrompt(Ids.New("msg"), "prompt", input.Text.Trim(), expandedText, attachments)
+        {
+            EditorContext = editorContext.Count > 0 ? editorContext : null,
+        };
         var steer = input.Delivery == "steer";
         lock (_gate)
         {
@@ -147,6 +169,77 @@ public sealed class AgentService(RunServices services, CommandService commands, 
         _runs[session.Id] = run;
         awake.SetBusy(true);
         run.Start();
+    }
+
+    /// <summary>
+    /// Turns the composer's editor selections into stored refs: paths are scoped to the workspace, missing text is taken
+    /// from the live editor state (so unsaved buffers are honoured) and every selection is capped by the config.
+    /// </summary>
+    private List<EditorContextRef> ResolveEditorContext(Workspace workspace, List<EditorContextInput>? items)
+    {
+        if (items is null || items.Count == 0) return [];
+        if (!workspace.IsFolder)
+            throw new ArgumentException("Editor selections can only be attached to a conversation inside a folder workspace.");
+        var config = Db.GetConfig();
+        if (!(config.Ide?.Enabled ?? true))
+            throw new ArgumentException("The editor bridge is disabled in Settings.");
+        var max = Math.Clamp(config.Ide?.MaxSelectionChars ?? 20_000, 200, 200_000);
+
+        var result = new List<EditorContextRef>();
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Path)) continue;
+            string path;
+            try { path = PathUtil.Normalize(item.Path); }
+            catch (Exception) { throw new ArgumentException($"Editor context path '{item.Path}' is not a valid path."); }
+            if (!PathUtil.IsInside(workspace.Path, path))
+                throw new ArgumentException($"Editor context path '{item.Path}' is outside the workspace ({workspace.Path}).");
+
+            var start = Math.Max(1, item.StartLine);
+            var end = Math.Max(start, item.EndLine);
+            var text = item.Text;
+            var language = item.LanguageId;
+            var dirty = item.Dirty;
+            var editorName = item.EditorName;
+            if (string.IsNullOrEmpty(text))
+            {
+                // The composer only sends references: the code (and the line range) come from the live editor state.
+                var live = services.Ide.Find(path, item.EditorId);
+                var selection = live?.Selections.FirstOrDefault(s => s.StartLine == start && s.EndLine == end)
+                    ?? live?.Selections.FirstOrDefault();
+                if (live is not null)
+                {
+                    if (selection is not null)
+                    {
+                        text = selection.Text;
+                        start = selection.StartLine;
+                        end = selection.EndLine;
+                    }
+                    language ??= live.LanguageId;
+                    dirty |= live.Dirty;
+                }
+            }
+            text = Text.NormalizeNewlines(text ?? "");
+            var truncated = false;
+            if (text.Length > max)
+            {
+                text = text[..max];
+                truncated = true;
+            }
+            result.Add(new EditorContextRef
+            {
+                Path = path,
+                RelPath = PathUtil.Relative(workspace.Path, path),
+                LanguageId = language,
+                StartLine = start,
+                EndLine = end,
+                Text = text,
+                Dirty = dirty,
+                EditorName = string.IsNullOrWhiteSpace(editorName) ? null : editorName.Trim(),
+                Truncated = truncated,
+            });
+        }
+        return result;
     }
 
     /// <summary>

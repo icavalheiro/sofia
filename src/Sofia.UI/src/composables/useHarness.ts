@@ -2,7 +2,7 @@ import { computed, reactive, ref, watch, watchEffect } from 'vue';
 
 import { useSound } from '@/composables/useSound';
 import { useSettings } from '@/composables/useSettings';
-import { api, onServerEvent, serverUrl, uploadAttachment } from '@/services/sofia';
+import { api, getIdeState, onServerEvent, openInEditor, serverUrl, uploadAttachment } from '@/services/sofia';
 import
   {
     LIVE_PERMISSION_CHOICES,
@@ -13,6 +13,10 @@ import
     type ConfigChangedDto,
     type Conversation,
     type ConversationSummaryDto,
+    type IdeEditorDto,
+    type IdeFileDto,
+    type IdeSelectionDto,
+    type IdeUpdateDto,
     type Message,
     type MessageDto,
     type MetricsDto,
@@ -81,6 +85,84 @@ export interface SessionReference
 
 const sessionReferences = reactive<SessionReference[]>( [] );
 
+/**
+ * Live editor state pushed by the editor bridge (`ide.updated`), one entry per editor window. The composer shows the
+ * files of the active workspace, and only what the user leaves switched on travels with the next prompt.
+ */
+const ideEditors = ref<IdeEditorDto[]>( [] );
+
+/**
+ * An open file as the composer's editor strip shows it: the bridge's file state plus the chip bookkeeping.
+ */
+export interface ComposerEditorFile
+{
+  /** `${ editorId }|${ path }`: identifies the chip, since two windows can have the same file open. */
+  key: string;
+  editorId: string;
+  editorName: string;
+  /** Absolute path. */
+  path: string;
+  /** Path relative to the workspace, for the chip label. */
+  label: string;
+  languageId?: string;
+  active: boolean;
+  dirty: boolean;
+  lines?: number;
+  cursorLine?: number;
+  selections: IdeSelectionDto[];
+  /** The file is part of the next prompt (a selection travels by default). */
+  included: boolean;
+  /** `12-40`, `12` or '' when nothing is selected. */
+  range: string;
+  /** Preview of the selected code, '' when the selection has no text. */
+  selectionText: string;
+}
+
+/** Explicit include/exclude choices per chip key; a missing key means "the default for this file". */
+const ideToggles = reactive<Record<string, boolean>>( {} );
+
+/** Absolute path of the folder workspace the UI is showing ('' for chat groups). */
+function activeFolderPath(): string
+{
+  const ws = state.workspaces.find( ( w ) => w.id === state.activeWorkspaceId ) ?? state.workspaces[ 0 ];
+  return ws?.kind === 'folder' ? ws.path : '';
+}
+
+/**
+ * Reloads the bridge state of the visible workspace. The `ide.updated` stream keeps it current afterwards; this is for
+ * the moments the stream cannot cover (first load, workspace switch, settings change, a server that restarted).
+ */
+async function loadIdeState(): Promise<void>
+{
+  const root = activeFolderPath();
+  if ( !root )
+  {
+    ideEditors.value = [];
+    return;
+  }
+  try
+  {
+    const { editors } = await getIdeState( root );
+    ideEditors.value = editors ?? [];
+  } catch
+  {
+    // A server without the bridge (or with it switched off) simply has nothing to show.
+    ideEditors.value = [];
+  }
+}
+
+/** A file travels with the prompt by default when something is selected in it. */
+function ideDefaultIncluded ( file: IdeFileDto ): boolean
+{
+  return ( file.selections ?? [] ).some( ( s ) => ( s.text ?? '' ).length > 0 );
+}
+
+function ideRange ( selection: IdeSelectionDto | undefined ): string
+{
+  if ( !selection ) return '';
+  return selection.startLine === selection.endLine ? `${ selection.startLine }` : `${ selection.startLine }-${ selection.endLine }`;
+}
+
 // --- helpers ------------------------------------------------------------------
 
 function uid ( prefix: string ): string
@@ -142,6 +224,25 @@ function samePath ( a: string, b: string ): boolean
   return norm( a ) === norm( b );
 }
 
+/** `p` is `root` or lives under it (Windows paths compare case-insensitively). */
+function pathInside ( root: string, p: string ): boolean
+{
+  if ( !root || !p ) return false;
+  const norm = ( value: string ): string => value.replace( /\//g, '\\' ).replace( /\\+$/, '' ).toLowerCase();
+  const r = norm( root );
+  const target = norm( p );
+  return target === r || target.startsWith( `${ r }\\` );
+}
+
+/** Path relative to `root`, with forward slashes (falls back to the input when it is not inside). */
+function pathLabel ( root: string, p: string ): string
+{
+  if ( !pathInside( root, p ) ) return p.replace( /\\/g, '/' );
+  const norm = ( value: string ): string => value.replace( /\//g, '\\' ).replace( /\\+$/, '' );
+  const r = norm( root );
+  return p.replace( /\//g, '\\' ).slice( r.length ).replace( /^\\+/, '' ).replace( /\\/g, '/' );
+}
+
 // --- DTO mapping --------------------------------------------------------------
 
 function mapAttachment ( a: AttachmentDto ): Attachment
@@ -162,6 +263,7 @@ function mapMessage ( m: MessageDto ): Message
     reasoning: m.reasoning,
     reasoningMode: m.reasoningMode,
     contextNotes: m.contextNotes?.length ? [ ...m.contextNotes ] : undefined,
+    editorContext: m.editorContext?.map( ( e ) => ( { ...e } ) ),
     attachments: m.attachments?.map( mapAttachment ),
     toolCalls: m.toolCalls?.map( ( t ) => ( { ...t, images: t.images?.map( mapAttachment ) } ) ),
     permission: m.permission
@@ -968,11 +1070,21 @@ function handleEvent ( event: SofiaEvent ): void
       }
       break;
     }
+    case 'ide.updated': {
+      const update = event.data as IdeUpdateDto | null;
+      if ( !update?.editorId ) break;
+      const others = ideEditors.value.filter( ( e ) => e.editorId !== update.editorId );
+      // An editor that closed (or went stale) arrives without `editor`: drop it, so no phantom chips remain.
+      ideEditors.value = update.editor ? [ ...others, update.editor ] : others;
+      break;
+    }
     case 'config.changed': {
       const data = event.data as ConfigChangedDto | null;
       configActivity.scope = data?.scope ?? '';
       configActivity.directory = data?.directory ?? '';
       configActivity.tick += 1;
+      // The editor bridge may have been switched on or off: reload the strip (an empty answer hides it).
+      void loadIdeState();
       break;
     }
     case 'models.updated':
@@ -1003,6 +1115,119 @@ export function useHarness ()
   } );
 
   const messages = computed<Message[]>( () => activeConversation.value?.messages ?? [] );
+
+  // --- editor bridge (open files and selections of the active workspace) ---------
+
+  /** Absolute path of the active folder workspace ('' for chat groups). */
+  const activeWorkspacePath = computed( () => ( activeWorkspace.value?.kind === 'folder' ? activeWorkspace.value.path : '' ) );
+
+  // Opening another workspace (or connecting) reloads the strip; `ide.updated` keeps it live afterwards.
+  watch( activeWorkspacePath, () => void refreshIdeState(), { immediate: true } );
+
+  /**
+   * Open files of the active workspace, active file first. One chip per file: when two editor windows have the same file
+   * open, the most recent report wins.
+   */
+  const composerEditorFiles = computed<ComposerEditorFile[]>( () =>
+  {
+    const root = activeWorkspacePath.value;
+    if ( !root ) return [];
+    const files: ComposerEditorFile[] = [];
+    const editors = [ ...ideEditors.value ].sort( ( a, b ) => Date.parse( b.updatedAt ) - Date.parse( a.updatedAt ) );
+    for ( const editor of editors )
+    {
+      for ( const file of editor.files ?? [] )
+      {
+        if ( !pathInside( root, file.path ) ) continue;
+        if ( files.some( ( f ) => samePath( f.path, file.path ) ) ) continue;
+        const key = `${ editor.editorId }|${ file.path }`;
+        const selection = ( file.selections ?? [] )[ 0 ];
+        files.push( {
+          key,
+          editorId: editor.editorId,
+          editorName: editor.editorName,
+          path: file.path,
+          label: pathLabel( root, file.path ),
+          languageId: file.languageId,
+          active: !!file.active,
+          dirty: !!file.dirty,
+          lines: file.lines,
+          cursorLine: file.cursorLine,
+          selections: file.selections ?? [],
+          included: ideToggles[ key ] ?? ideDefaultIncluded( file ),
+          range: ideRange( selection ),
+          selectionText: selection?.text ?? '',
+        } );
+      }
+    }
+    return files.sort( ( a, b ) => Number( b.active ) - Number( a.active ) || a.label.localeCompare( b.label ) );
+  } );
+
+  /** Files that will travel with the next prompt. */
+  const includedEditorFiles = computed( () => composerEditorFiles.value.filter( ( f ) => f.included ) );
+
+  /** Reloads the bridge state of the active workspace (the live stream keeps it current afterwards). */
+  async function refreshIdeState (): Promise<void>
+  {
+    await loadIdeState();
+  }
+
+  /** Switches one file in or out of the next prompt. */
+  function toggleEditorFile ( key: string ): void
+  {
+    const file = composerEditorFiles.value.find( ( f ) => f.key === key );
+    if ( !file ) return;
+    ideToggles[ key ] = !file.included;
+  }
+
+  /** Forgets the switches: the next prompt starts again from "a selection travels by default". */
+  function clearEditorToggles (): void
+  {
+    for ( const key of Object.keys( ideToggles ) ) delete ideToggles[ key ];
+  }
+
+  /**
+   * The `editorContext` of the next prompt. Only paths and ranges travel: the server fills in the code from the live
+   * editor state, so it always matches what the user is looking at (unsaved buffers included).
+   */
+  function pendingEditorContext (): {
+    path: string; startLine: number; endLine: number; languageId?: string;
+    dirty: boolean; editorId: string; editorName: string;
+  }[]
+  {
+    const items = [];
+    for ( const file of includedEditorFiles.value )
+    {
+      const selection = file.selections[ 0 ];
+      const line = selection?.startLine ?? file.cursorLine;
+      if ( line === undefined ) continue;
+      items.push( {
+        path: file.path,
+        startLine: selection?.startLine ?? line,
+        endLine: selection?.endLine ?? selection?.startLine ?? line,
+        languageId: file.languageId,
+        dirty: file.dirty,
+        editorId: file.editorId,
+        editorName: file.editorName,
+      } );
+    }
+    return items;
+  }
+
+  /** Focuses a file (and line) in the connected editor; returns an error message for the caller to show. */
+  async function openEditorFile ( path: string, line?: number, editorId?: string ): Promise<string | null>
+  {
+    const root = activeWorkspacePath.value;
+    if ( !root ) return 'No folder workspace is open.';
+    try
+    {
+      const result = await openInEditor( path, line, editorId, root );
+      return result.delivered > 0 ? null : 'No editor is connected for this workspace.';
+    } catch ( e )
+    {
+      return errorText( e );
+    }
+  }
 
   /** The active session's model (falls back to the workspace default). */
   const activeModelId = computed( {
@@ -1492,6 +1717,7 @@ export function useHarness ()
     {
       const ids: string[] = [];
       for ( const a of pending ) ids.push( a.uploadedId ?? ( await uploadAttachment( a.file! ) ).id );
+      const editorContext = pendingEditorContext();
       await api( 'POST', `/api/sessions/${ conv.id }/prompt`, {
         text,
         attachments: ids.length ? ids : undefined,
@@ -1501,7 +1727,10 @@ export function useHarness ()
         reasoningMode: conv.reasoningMode ?? state.reasoningMode,
         language: settings.language,
         references: references.length ? references : undefined,
+        editorContext: editorContext.length ? editorContext : undefined,
       } );
+      // The selections were captured for this request: the next prompt starts again from the live editor.
+      clearEditorToggles();
       for ( const a of pending ) if ( a.previewUrl ) URL.revokeObjectURL( a.previewUrl );
     } catch ( e )
     {
@@ -1817,6 +2046,11 @@ export function useHarness ()
     sessionReferences,
     addSessionReference,
     removeSessionReference,
+    composerEditorFiles,
+    includedEditorFiles,
+    refreshIdeState,
+    toggleEditorFile,
+    openEditorFile,
     archiveConversation,
     pinConversation,
     renameConversation,

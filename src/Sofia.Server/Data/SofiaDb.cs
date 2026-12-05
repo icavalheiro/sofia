@@ -73,6 +73,7 @@ public sealed class SofiaDb : IDisposable
             ctx.Database.EnsureCreated();
             // WAL lets readers run while a turn is writing; it is a property of the file, so once is enough.
             if (_pooling) ctx.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+            EnsureColumns(ctx);
         }
 
         Workspaces = Set(ctx => ctx.Workspaces, w => w.Id);
@@ -117,7 +118,65 @@ public sealed class SofiaDb : IDisposable
         lock (_seqGate) return ++_seq;
     }
 
-    public ServerConfig GetConfig() => Config.FindById("config") ?? new ServerConfig();
+    public ServerConfig GetConfig()
+    {
+        var config = Config.FindById("config") ?? new ServerConfig();
+        // JSON columns that did not exist when the row was written come back as null, not as their initializer.
+        config.Lsp ??= new LspConfig();
+        config.Ide ??= new Ide.IdeConfig();
+        return config;
+    }
+
+    /// <summary>
+    /// Adds the columns the current model has but an existing store does not. <c>EnsureCreated</c> only builds a
+    /// schema from scratch, so a release that introduces a property would otherwise break every query that selects it
+    /// ("no such column"). SQLite can only add a nullable column without a default, so a missing required column is
+    /// logged and left alone. Never throws: a store that cannot be altered still works for everything else.
+    /// </summary>
+    private void EnsureColumns(SofiaDbContext ctx)
+    {
+        try
+        {
+            var connection = ctx.Database.GetDbConnection();
+            if (connection.State != System.Data.ConnectionState.Open) connection.Open();
+            foreach (var entity in ctx.Model.GetEntityTypes())
+            {
+                var table = entity.GetTableName();
+                if (string.IsNullOrEmpty(table)) continue;
+                var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var command = connection.CreateCommand())
+                {
+                    command.CommandText = $"SELECT name FROM pragma_table_info('{table.Replace("'", "''")}')";
+                    using var reader = command.ExecuteReader();
+                    while (reader.Read()) existing.Add(reader.GetString(0));
+                }
+                // An absent table means a brand-new store: EnsureCreated has just built it correctly.
+                if (existing.Count == 0) continue;
+                foreach (var property in entity.GetProperties())
+                {
+                    if (property.IsShadowProperty()) continue;
+                    var column = property.GetColumnName();
+                    if (column is null || existing.Contains(column)) continue;
+                    if (!property.IsNullable)
+                    {
+                        _log?.LogWarning("Column {Table}.{Column} is missing and required; it cannot be added automatically", table, column);
+                        continue;
+                    }
+                    var type = property.GetColumnType();
+                    if (string.IsNullOrEmpty(type)) type = property.ClrType == typeof(bool) || property.ClrType == typeof(int) || property.ClrType == typeof(long) ? "INTEGER"
+                        : property.ClrType == typeof(double) || property.ClrType == typeof(float) ? "REAL" : "TEXT";
+                    // Table and column names come from the EF model, never from a request; the quotes are stripped anyway.
+                    var sql = "ALTER TABLE \"" + table.Replace("\"", "") + "\" ADD COLUMN \"" + column.Replace("\"", "") + "\" " + type;
+                    ctx.Database.ExecuteSqlRaw(sql);
+                    _log?.LogInformation("Added missing column {Table}.{Column}", table, column);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.LogWarning(ex, "Could not add missing columns to the store; the app continues with the existing schema");
+        }
+    }
 
     public void SaveConfig(ServerConfig config) => Config.Upsert(config);
 

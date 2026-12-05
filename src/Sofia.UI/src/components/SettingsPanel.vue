@@ -728,6 +728,12 @@ function saveLspConfig(patch: { enabled?: boolean; autoDiagnostics?: boolean }):
   void saveConfig({ lsp: { ...config.value.lsp, ...patch } })
 }
 
+/** Editor bridge switch and selection cap (Settings → General → Server). */
+function saveIdeConfig(patch: { enabled?: boolean; maxSelectionChars?: number }): void {
+  const current = config.value?.ide ?? { enabled: true, maxSelectionChars: 20000 }
+  void saveConfig({ ide: { ...current, ...patch } })
+}
+
 async function toggleLspServer(server: LspServerView): Promise<void> {
   if (!config.value?.lsp) return
   const setting = { ...lspSettingOf(server), enabled: !lspSettingOf(server).enabled }
@@ -1285,6 +1291,39 @@ onBeforeUnmount(stopEvents)
                       :aria-checked="config.readBeforeEdit"
                       @click="saveConfig({ readBeforeEdit: !config.readBeforeEdit })"
                     ><span class="knob" /></button>
+                  </label>
+
+                  <!-- Live open files and selections from the workspace's editor (VS Code bridge). -->
+                  <label class="row">
+                    <span class="row-text">
+                      <span class="row-title">{{ t('settings.tools.editorBridge') }}</span>
+                      <span class="row-sub">{{ t('settings.tools.editorBridgeSub') }}</span>
+                    </span>
+                    <button
+                      v-if="config.ide"
+                      class="toggle"
+                      :class="{ 'toggle--on': config.ide.enabled }"
+                      type="button"
+                      role="switch"
+                      :aria-checked="config.ide.enabled"
+                      @click="saveIdeConfig({ enabled: !config.ide.enabled })"
+                    ><span class="knob" /></button>
+                  </label>
+
+                  <label v-if="config.ide" class="row">
+                    <span class="row-text">
+                      <span class="row-title">{{ t('settings.tools.editorCap') }}</span>
+                      <span class="row-sub">{{ t('settings.tools.editorCapSub') }}</span>
+                    </span>
+                    <input
+                      class="field-input cfg-input cfg-input--num"
+                      type="number"
+                      min="200"
+                      max="200000"
+                      step="1000"
+                      :value="config.ide.maxSelectionChars"
+                      @change="saveIdeConfig({ maxSelectionChars: Number(($event.target as HTMLInputElement).value) })"
+                    />
                   </label>
                 </div>
 

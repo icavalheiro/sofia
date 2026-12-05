@@ -58,6 +58,7 @@ interface SofiaEvent {
 | `config.changed` | `{ scope: 'global' \| 'project', directory }` | Command / prompt / skill / agent Markdown or `AGENTS.md` / `CLAUDE.md` changed on disk (debounced per root, ≈400ms). `directory` is the harness home (`~/.sofia`) for `global` or the workspace folder for `project`; re-fetch `/api/commands`, `/api/agents` and — for `global` — `/api/skills` |
 | `browser.updated` | `{ open: boolean, agent: boolean, url?: string, engine: string, title: string }` (`sessionId` = root conversation) | The conversation's browser window was opened or used by the agent (`agent: true`), or it was closed |
 | `tasks.updated` | `{ sessionId, tasks: TaskDto[] }` | The conversation's task list changed (managed by the `tasks` tool) |
+| `ide.updated` | `IdeUpdateDto` | An editor bridge client reported new state, or went away (`editor` absent) |
 
 `SessionStatus = 'idle' | 'working' | 'waiting' (queued behind another conversation for a single-client model; clients show no spinner) | 'permission' | 'question' | 'error'`.
 
@@ -171,6 +172,7 @@ interface MessageDto {
   retry?: { attempt: number, attempts: number, error?: string }  // transient provider failure being retried (499/408/429/5xx, dropped socket, timeout, empty stream): set while the next attempt runs, cleared by the attempt that succeeds. `attempts` is 4 (one try + three retries); when they run out the failure becomes `error` and the session goes to `status: 'error'`
   knowledge?: KnowledgeEntryDto[]  // card-only message: notes learned from the conversation
   contextNotes?: string[] // user messages only: one line per change (notes, branch, date, mode, language, context files, skills) noticed since the conversation's system prompt was frozen; replayed to the model inside a `<context_updates>` block appended to that user turn
+  editorContext?: EditorContextRef[] // user messages only: editor selections attached to this prompt (see "Editor bridge"); also rendered for the model inside an `<editor_context>` block
   usage?: UsageDto
   durationMs?: number
 }
@@ -700,6 +702,10 @@ interface ConfigDto {
     autoDiagnostics: boolean    // append fresh LSP errors to edit/write results
     servers: Record<string, { enabled: boolean; command?: string | null }>  // per-server overrides ('' or missing command = built-in)
   }
+  ide: {                        // editor bridge (see "Editor bridge")
+    enabled: boolean            // global switch: off = no reports, no chips, the tools answer "disabled"
+    maxSelectionChars: number   // selected code sent per file/selection (200–200000, default 20000); longer selections are truncated
+  }
   dataDir: string               // read-only
   configPath: string            // read-only
 }
@@ -786,6 +792,98 @@ the feature and leaves the previous behavior intact ("the current model cannot s
 
 ## Session-scoped MCP (ACP)
 
-- `POST /api/sessions/{id}/mcp` � register an ephemeral MCP server for one session.
-- `DELETE /api/sessions/{id}/mcp` � remove all ephemeral MCP servers for the session.
+- `POST /api/sessions/{id}/mcp` — register an ephemeral MCP server for one session.
+- `DELETE /api/sessions/{id}/mcp` — remove all ephemeral MCP servers for the session.
+
+## Editor bridge
+
+Live editor state from the machine that runs the harness: which files the user has open in their editor, which one is
+active and what they have selected. The reference client is the VS Code extension in `ide/vscode`; the protocol is
+editor-agnostic (`kind` + `editorName` only), so other editors can report the same shape.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| `POST` | `/api/ide/state` | `IdeStateReport` | `204` (409 when the bridge is disabled) |
+| `DELETE` | `/api/ide/state/{editorId}` | – | `204` (removes the window) |
+| `GET` | `/api/ide/state?path=` | – | `IdeStateView` (404 when `path` is not a folder workspace) |
+| `GET` | `/api/ide/commands?editorId=` | – | `IdeCommand` or `204` after ~25 s (long-poll) |
+| `POST` | `/api/ide/open` | `{ path, line?, editorId?, workspacePath? }` | `{ delivered, path, line }` (400 outside every workspace) |
+
+```ts
+interface IdeStateReport {          // what an editor pushes, one report per window
+  editorId: string                  // stable per window; DELETE removes it
+  editorName: string                // 'VS Code'
+  kind: string                      // 'vscode'
+  workspaceFolders: string[]        // absolute; files outside them are dropped
+  activeFile?: string
+  files: IdeFileState[]
+}
+
+interface IdeFileState {
+  path: string                      // absolute
+  relPath?: string                  // server-computed, relative to the folder
+  languageId?: string
+  active?: boolean                  // the file the user is looking at
+  dirty?: boolean                   // unsaved buffer: line numbers may not match the disk
+  lines?: number
+  cursorLine?: number               // 1-based caret line when nothing is selected
+  selections: IdeSelection[]
+}
+
+interface IdeSelection {
+  startLine: number                 // 1-based, inclusive
+  endLine: number
+  startColumn?: number
+  endColumn?: number
+  text?: string                     // capped to 2000 chars in views/events; the store keeps the full text
+  chars?: number                    // full length before that cap
+  truncated?: boolean
+}
+
+interface IdeStateView { editors: IdeEditorView[] }   // IdeEditorView = the report + updatedAt
+interface IdeUpdateDto { editorId: string; editor?: IdeEditorView }   // `ide.updated`; editor absent = gone
+interface IdeCommand { kind: 'open'; path: string; line?: number; requestId: string }
+```
+
+Semantics:
+
+- **Memory only.** Nothing is persisted; a restarted server simply waits for the next report (clients heartbeat every
+  20 s). A window silent for 90 s is dropped and an `ide.updated` with `editor: null` is published.
+- **Scoped by folder.** The composer only shows the files of the open conversation's workspace folder, and a prompt can
+  only reference files inside it. An editor reporting several folders has its files matched per folder.
+- **Disabled** (`ConfigDto.ide.enabled = false`): `POST` answers 409, `GET /api/ide/state` answers an empty view, the
+  long-poll answers 204 and both tools report that the bridge is off.
+- **No disk reads.** The server never opens a file because of the bridge: every character of code comes from the client.
+
+### Editor selections on a prompt
+
+`POST /api/sessions/{id}/prompt` accepts `editorContext`, the items the user left switched on in the composer:
+
+```ts
+interface EditorContextInput {
+  path: string                      // must be inside the session's workspace folder (400 otherwise)
+  startLine?: number                // 1-based; defaults to 1
+  endLine?: number                  // defaults to startLine
+  text?: string                     // omit it: the server fills the code from the live editor state
+  languageId?: string
+  dirty?: boolean
+  editorId?: string                 // which window to read the selection from
+  editorName?: string
+}
+```
+
+The server resolves each item against the live state (so the code matches what the user is looking at, unsaved buffers
+included), caps it at `ConfigDto.ide.maxSelectionChars`, stores the result on the message as `MessageDto.editorContext`
+(`path`, `relPath`, `languageId`, `startLine`, `endLine`, `text`, `dirty`, `editorName`, `truncated`) and appends an
+`<editor_context>` block to what the model sees. `MessageDto.text` stays exactly what the user typed, so the transcript
+shows the prose plus compact chips.
+
+### Tools
+
+| Tool | Kind | What it does |
+| --- | --- | --- |
+| `ide_state` | read | Lists the files open in the workspace's editor (active first), each with its selections and selected code. Answers a friendly "no editor is reporting" message when nothing is connected. |
+| `ide_open` | read | Focuses a file at a line in the connected editor (folder workspaces only; refused outside the workspace). |
+
+Both are unavailable in chat (non-folder) workspaces and when the bridge is disabled.
 

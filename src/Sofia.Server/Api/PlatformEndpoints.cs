@@ -53,7 +53,12 @@ public sealed record ConfigPatch
     /// <summary>'auto' or a browser catalog id (chrome, edge, brave, vivaldi, opera, chromium, firefox).</summary>
     public string? DefaultBrowser { get; init; }
     public LspConfigPatch? Lsp { get; init; }
+    /// <summary>Editor bridge (live editor state) settings.</summary>
+    public IdeConfigPatch? Ide { get; init; }
 }
+
+/// <summary>Partial update of the editor bridge settings.</summary>
+public sealed record IdeConfigPatch(bool? Enabled, int? MaxSelectionChars);
 
 /// <summary>Partial LSP config update; per-server entries merge with the stored ones.</summary>
 public sealed record LspConfigPatch(bool? Enabled, bool? AutoDiagnostics, Dictionary<string, LspServerSettingPatch>? Servers);
@@ -401,7 +406,7 @@ public static class PlatformEndpoints
 
         api.MapGet("/config", (SofiaDb db, SofiaOptions options) => Results.Ok(ConfigView(db.GetConfig(), options)));
 
-        api.MapPatch("/config", async (ConfigPatch body, SofiaDb db, SofiaOptions options, ProviderService providers, KeepAwakeService awake, CancellationToken ct) =>
+        api.MapPatch("/config", async (ConfigPatch body, SofiaDb db, SofiaOptions options, ProviderService providers, KeepAwakeService awake, Events.IEventBus bus, CancellationToken ct) =>
         {
             var config = db.GetConfig();
             var rediscover = false;
@@ -478,8 +483,17 @@ public static class PlatformEndpoints
                         if (server.Command is { } command) setting.Command = string.IsNullOrWhiteSpace(command) ? null : command.Trim();
                     }
             }
+            if (body.Ide is { } idePatch)
+            {
+                config.Ide ??= new Ide.IdeConfig();
+                if (idePatch.Enabled is { } ideEnabled) config.Ide.Enabled = ideEnabled;
+                if (idePatch.MaxSelectionChars is { } ideMax) config.Ide.MaxSelectionChars = Math.Clamp(ideMax, 200, 200_000);
+            }
             db.SaveConfig(config);
             awake.Refresh();
+            // Settings changed from a client: let every other client refresh what depends on them (the editor bridge
+            // chips disappear at once when it is switched off, LSP panels reload, …).
+            bus.Publish(Events.EventTypes.ConfigChanged, new { scope = "global", directory = "" });
             if (rediscover) await providers.RefreshAsync(discover: true, ct);
             return Results.Ok(ConfigView(config, options));
         });
@@ -536,6 +550,7 @@ public static class PlatformEndpoints
             c.ReadBeforeEdit,
             c.DefaultBrowser,
             lsp = new { c.Lsp.Enabled, c.Lsp.AutoDiagnostics, c.Lsp.Servers },
+            ide = new { enabled = c.Ide?.Enabled ?? true, maxSelectionChars = c.Ide?.MaxSelectionChars ?? 20_000 },
             sandboxStatus = new { available = status.Available, backend = status.Backend, reason = status.Reason },
             dataDir = options.DataDir,
             configPath = options.DbPath,

@@ -15,6 +15,7 @@ import type {
   AttachmentKind,
   CacheBreakInfo,
   DiffLine,
+  EditorContextDto,
   KnowledgeEntryDto,
   Message,
   ToolCall,
@@ -28,8 +29,22 @@ const props = defineProps<{
   cacheBreak?: CacheBreakInfo | null
 }>()
 const { t } = useI18n()
-const { resolvePermissionRequest, answerFormQuestion, confirmFormQuestions, revertMessage, branchMessage, retryMessage, openConversation, removeQueuedMessage } =
+const { resolvePermissionRequest, answerFormQuestion, confirmFormQuestions, revertMessage, branchMessage, retryMessage, openConversation, removeQueuedMessage, openEditorFile } =
   useHarness()
+
+/** Hover text of an editor-context chip: the file, its language and the code the model saw. */
+function editorContextTitle(e: EditorContextDto): string {
+  const parts = [e.path, e.languageId ?? 'text']
+  if (e.dirty) parts.push(t('composer.editorDirty'))
+  if (e.truncated) parts.push(t('chat.editorTruncated'))
+  if (e.text) parts.push(e.text.length > 600 ? `${e.text.slice(0, 600)}…` : e.text)
+  return parts.join(' · ')
+}
+
+/** Opens the file at the range the message carried (no editor connected is not an error worth reporting here). */
+function revealEditorContext(e: EditorContextDto): void {
+  void openEditorFile(e.path, e.startLine, undefined)
+}
 
 // Reasoning is "live" while this message is still streaming and the model has
 // not yet moved on to its answer or a tool call.
@@ -673,6 +688,23 @@ function closeLightbox(): void {
           <span class="attach-name sofia-truncate">{{ a.name }}</span>
           <span class="attach-size">{{ a.size }}</span>
         </component>
+      </div>
+
+      <!-- Editor selections the user attached (click a chip to focus that place in the editor). -->
+      <div v-if="message.editorContext?.length" class="msg-editor-chips">
+        <button
+          v-for="(e, i) in message.editorContext"
+          :key="`${e.path}-${i}`"
+          class="msg-editor-chip"
+          type="button"
+          :title="editorContextTitle(e)"
+          @click="revealEditorContext(e)"
+        >
+          <SofiaIcon name="code" :size="'0.8rem'" />
+          <span class="msg-editor-path sofia-truncate">{{ e.relPath }}</span>
+          <span class="msg-editor-range">{{ e.startLine === e.endLine ? e.startLine : `${e.startLine}-${e.endLine}` }}</span>
+          <span v-if="e.dirty" class="msg-editor-dirty" aria-hidden="true">•</span>
+        </button>
       </div>
 
       <!-- Compaction summary: the earlier conversation, condensed. -->
@@ -2706,6 +2738,54 @@ button.compact-notice {
   flex-wrap: wrap;
   gap: 0.4rem;
   margin-bottom: 0.5rem;
+}
+
+/* --- editor selections attached to the prompt ---------------------------- */
+.msg-editor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.msg--user .msg-editor-chips {
+  justify-content: flex-end;
+}
+
+.msg-editor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 20rem;
+  padding: 0.2rem 0.5rem;
+  background: var(--sofia-surface-2);
+  border: 1px solid var(--sofia-border);
+  border-radius: 8px;
+  color: var(--sofia-text-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.msg-editor-chip:hover {
+  border-color: color-mix(in srgb, var(--sofia-primary) 45%, var(--sofia-border));
+  color: var(--sofia-text);
+}
+
+.msg-editor-path {
+  color: var(--sofia-text);
+  min-width: 0;
+}
+
+.msg-editor-range {
+  color: var(--sofia-text-faint);
+  flex-shrink: 0;
+}
+
+.msg-editor-dirty {
+  color: var(--sofia-primary);
+  flex-shrink: 0;
+  line-height: 1;
 }
 
 .msg--user .attachments {

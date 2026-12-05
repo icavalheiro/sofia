@@ -358,6 +358,11 @@ public sealed class Message
     public long? DurationMs { get; set; }
     /// <summary>Changes since the frozen system prompt was written, one line each; replayed to the model as &lt;context_updates&gt;.</summary>
     public List<string>? ContextNotes { get; set; }
+    /// <summary>
+    /// Editor selections the user attached to this prompt (file, 1-based line range, code). Shown as chips in the
+    /// transcript; the same data is rendered into <see cref="Expanded"/> as an &lt;editor_context&gt; block for the model.
+    /// </summary>
+    public List<EditorContextRef>? EditorContext { get; set; }
 
     /// <summary>Monotonic order within the session.</summary>
     [JsonIgnore] public long Seq { get; set; }
@@ -378,6 +383,29 @@ public sealed class Message
     [JsonIgnore] public string? Expanded { get; set; }
     /// <summary>Injected mid-run (steering): the model sees it appended to the tool results it interrupted, not as a new user turn.</summary>
     [JsonIgnore] public bool Steered { get; set; }
+}
+
+/// <summary>
+/// One editor selection attached to a user message: the file, the 1-based line range and the selected code as the
+/// editor had it (which may include unsaved changes). Rendered for the model as an &lt;editor_context&gt; block.
+/// </summary>
+public sealed class EditorContextRef
+{
+    /// <summary>Absolute path of the file.</summary>
+    public string Path { get; set; } = "";
+    /// <summary>Path relative to the workspace, as the model should refer to it.</summary>
+    public string RelPath { get; set; } = "";
+    public string? LanguageId { get; set; }
+    public int StartLine { get; set; }
+    public int EndLine { get; set; }
+    /// <summary>Selected code (already capped by <c>ide.maxSelectionChars</c>).</summary>
+    public string Text { get; set; } = "";
+    /// <summary>The buffer had unsaved changes when the selection was sent.</summary>
+    public bool Dirty { get; set; }
+    /// <summary>Editor that reported the selection ('VS Code'), for the chip label.</summary>
+    public string? EditorName { get; set; }
+    /// <summary>The code was cut because it exceeded the configured cap.</summary>
+    public bool Truncated { get; set; }
 }
 
 public sealed class ProviderConfig
@@ -515,6 +543,11 @@ public sealed class ServerConfig
     public LspConfig Lsp { get; set; } = new();
     /// <summary>Browser the `browser` tool opens: 'auto' (first installed Chromium-family engine) or a catalog id.</summary>
     public string DefaultBrowser { get; set; } = "auto";
+    /// <summary>
+    /// Editor bridge settings (live open files and selections from VS Code and other editors). Null in rows written
+    /// before the column existed; <c>SofiaDb.GetConfig</c> fills it in.
+    /// </summary>
+    public Ide.IdeConfig? Ide { get; set; } = new();
 }
 
 /// <summary>Per-language server override: `Enabled` gates the whole language, `Command` replaces the built-in command line.</summary>

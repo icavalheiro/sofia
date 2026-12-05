@@ -38,6 +38,8 @@ src/Sofia.Server/
 ├── Lsp/                       # LspClient (hand-rolled stdio JSON-RPC), LspServerCatalog
 │                              #   (built-in servers), LspManager (per-workspace clients,
 │                              #   diagnostics cache, idle shutdown; IHostedService)
+├── Ide/                       # editor bridge: IdeStateStore (live open files/selections, memory
+│                              #   only, stale after 90 s), protocol DTOs, routes and the janitor
 ├── Vcs/GitService.cs          # branch info, working-tree diff, worktrees
 ├── Infrastructure/NativeTerminal.cs  # opens the OS terminal in a folder (POST /api/open)
 ├── Security/Access.cs         # loopback trust, origin check, pairing tokens
@@ -78,8 +80,11 @@ config, knowledge, memory, task lists, file snapshots and read records.
   `NextSeq()`. `EntitySet<T>` recreates the familiar collection surface
   (`Find`, `FindById`, `Upsert`, `DeleteMany`, …) on top of short-lived pooled
   contexts.
-- Schema creation is `EnsureCreated()`: there are no EF migrations yet, so a
-  schema change means a new database (fine before 1.0).
+- Schema creation is `EnsureCreated()` plus `EnsureColumns()`: there are still no
+  EF migrations, but a column that a release added to the model is `ALTER TABLE
+  … ADD COLUMN`-ed onto an existing store at startup (nullable columns only, the
+  rest is logged and skipped), so a new property no longer means a new database.
+  A brand-new store is built from the model as before.
 - `LiteDbMigration` converts a legacy LiteDB file once, on first start: it
   streams every collection into SQLite through a staging file, verifies the row
   counts, renames the old `sofia.db` to `sofia.db.migrated` and writes
@@ -323,6 +328,40 @@ Settings: `ServerConfig.Lsp` (`enabled`, `autoDiagnostics`, per-server
 `enabled`/`command` overrides). Endpoints: `GET /api/lsp`,
 `POST /api/lsp/{id}/install` (runs the install command; the UI confirms first),
 `POST /api/lsp/{id}/restart`.
+
+## Editor bridge (VS Code) — `Ide/`, `Tools/IdeTools.cs`
+
+An editor tells the harness what the user has open. The reference client is the VS Code
+companion extension in `ide/vscode` (TypeScript, no runtime dependency): it posts
+`POST /api/ide/state` on every selection/tab/document change (debounced) and every 20 s,
+and long-polls `GET /api/ide/commands` for "open this file at that line".
+
+- **Protocol v1 is editor-agnostic** (`IdeStateReport`/`IdeStateView`/`IdeCommand` in
+  `Ide/IdeModels.cs`): only `kind` and `editorName` identify a client, so Zed, JetBrains
+  or Neovim can report the same shape later.
+- **`IdeStateStore`** keeps the newest snapshot per `editorId` **in memory only** (a
+  restarted server waits for the next report). Files outside the folders the window has
+  open are dropped server-side; a window silent for 90 s is pruned by `IdeJanitor`, which
+  publishes `ide.updated` with `editor: null` so no phantom chips stay in the UI.
+- **The selected text always comes from the client**, never from disk: a dirty buffer
+  contains code that does not exist in the file yet, and a bridge must not become a
+  read primitive outside the permission model. Views carry a 2 000-char preview; the
+  store keeps the full text for prompts.
+- **Prompt context:** the composer sends `editorContext` (path + line range, no text);
+  `AgentService.ResolveEditorContext` validates the path against the session's workspace,
+  fills the code from the store and caps it at `ide.maxSelectionChars`. The refs are
+  persisted on the message (`Message.EditorContext`, JSON column) for the transcript
+  chips and rendered into `Expanded` as an `<editor_context>` block, so `Text` stays
+  exactly what the user typed (`Prompting.UserContent` only reads `Expanded`).
+- **Tools:** `ide_state` (open files + selections, folder workspaces only) and
+  `ide_open` (focus a file/line). Both answer a friendly message when nothing is
+  connected or the bridge is off.
+- **Off switch:** `ServerConfig.Ide.Enabled` (Settings → General → Server → Editor bridge) makes the
+  routes answer 409/empty and the tools report "disabled". Loopback callers need no token
+  (`Security/Access.cs`); a remote server needs pair tokens.
+
+`IdeJson`-style payloads ride the existing `HasJsonColumn()` mapping, and the columns are
+added to an existing store by `SofiaDb.EnsureColumns()`.
 
 ## Browser (`Browser/`, `Tools/BrowserTool.cs`)
 

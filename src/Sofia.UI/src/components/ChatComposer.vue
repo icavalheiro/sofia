@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, type Ref, watch } from 'vue'
 
-import { useHarness } from '@/composables/useHarness'
+import { useHarness, type ComposerEditorFile } from '@/composables/useHarness'
 import { useShortcut } from '@/composables/useShortcuts'
 import { api, searchSessions, useBackend } from '@/services/sofia'
 import { hitPercent } from '@/services/cacheHealth'
@@ -41,6 +41,9 @@ const {
   sessionReferences,
   addSessionReference,
   removeSessionReference,
+  composerEditorFiles,
+  toggleEditorFile,
+  openEditorFile,
 } = useHarness()
 const { state: backend } = useBackend()
 const { t } = useI18n()
@@ -55,6 +58,33 @@ const modelPopover = ref<InstanceType<typeof SofiaPopover> | null>(null)
 const permissionPopover = ref<InstanceType<typeof SofiaPopover> | null>(null)
 const reasoningPopover = ref<InstanceType<typeof SofiaPopover> | null>(null)
 const agentDropdown = ref<InstanceType<typeof AgentDropdown> | null>(null)
+
+// --- editor bridge strip ---------------------------------------------------------
+
+/** Note shown when the editor could not be reached (e.g. VS Code was closed). */
+const editorNote = ref('')
+
+/** Hover text of a chip: path, language, and a preview of the selected code. */
+function editorTitle(file: ComposerEditorFile): string
+{
+  const parts = [file.path]
+  if (file.languageId) parts.push(file.languageId)
+  if (file.lines) parts.push(t('composer.editorLines', { count: file.lines }))
+  if (file.active) parts.push(t('composer.editorActive'))
+  if (file.dirty) parts.push(t('composer.editorDirty'))
+  if (file.selectionText) {
+    const preview = file.selectionText.length > 600 ? `${file.selectionText.slice(0, 600)}…` : file.selectionText
+    parts.push(`${t('composer.editorSelection', { lines: file.range })}\n\n${preview}`)
+  }
+  return parts.join(' · ')
+}
+
+/** Focuses the file (and its selection) in the connected editor. */
+async function revealEditorFile(file: ComposerEditorFile): Promise<void>
+{
+  const line = file.selections[0]?.startLine ?? file.cursorLine
+  editorNote.value = (await openEditorFile(file.path, line, file.editorId)) ?? ''
+}
 
 function focusComposer(): void {
   textarea.value?.focus()
@@ -940,6 +970,40 @@ watch(() => state.activeConversationId, () => nextTick(autoResize))
         </div>
       </div>
 
+      <!-- Files open in the workspace's editor (VS Code bridge): switch one off to keep it out of the prompt. -->
+      <div v-if="composerEditorFiles.length" class="attach-strip editor-strip">
+        <div
+          v-for="f in composerEditorFiles"
+          :key="f.key"
+          class="attach-chip editor-chip"
+          :class="{ 'editor-chip--off': !f.included, 'editor-chip--active': f.active && f.included }"
+          :title="editorTitle(f)"
+        >
+          <button
+            class="editor-toggle"
+            type="button"
+            role="switch"
+            :aria-checked="f.included"
+            :aria-label="t('composer.editorInclude', { file: f.label })"
+            @click="toggleEditorFile(f.key)"
+          >
+            <SofiaIcon :name="f.included ? 'check' : 'x'" :size="'0.65rem'" />
+          </button>
+          <button
+            class="editor-open"
+            type="button"
+            :aria-label="t('composer.editorOpen')"
+            @click="revealEditorFile(f)"
+          >
+            <SofiaIcon name="code" :size="'0.8rem'" />
+            <span class="attach-name sofia-truncate">{{ f.label }}</span>
+            <span v-if="f.range" class="editor-range">{{ f.range }}</span>
+            <span v-if="f.dirty" class="editor-dirty" aria-hidden="true">•</span>
+          </button>
+        </div>
+        <span v-if="editorNote" class="editor-note">{{ editorNote }}</span>
+      </div>
+
       <div class="input-box">
         <!-- "@" mentions: agents to hand the request to, past sessions to reference, workspace files. -->
         <div v-if="mentionVisible" ref="mentionList" class="cmd-palette" role="listbox" aria-label="Agents, sessions and files">
@@ -1206,6 +1270,81 @@ watch(() => state.activeConversationId, () => nextTick(autoResize))
   position: relative;
   max-width: 1232px;
   margin: 0 auto;
+}
+
+/* --- editor strip (files open in the workspace's editor) ------------------ */
+.editor-strip {
+  align-items: center;
+}
+
+.editor-chip {
+  padding: 0.25rem 0.4rem 0.25rem 0.3rem;
+  gap: 0.3rem;
+  max-width: 20rem;
+}
+
+.editor-chip--active {
+  border-color: color-mix(in srgb, var(--sofia-primary) 45%, var(--sofia-border));
+}
+
+/* Excluded files stay visible (the user can bring them back) but fade out of the prompt. */
+.editor-chip--off {
+  opacity: 0.55;
+}
+
+.editor-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--sofia-border);
+  border-radius: 5px;
+  background: var(--sofia-primary);
+  color: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.editor-chip--off .editor-toggle {
+  background: transparent;
+  color: var(--sofia-text-faint);
+}
+
+.editor-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.editor-open:hover .attach-name {
+  text-decoration: underline;
+}
+
+.editor-range {
+  color: var(--sofia-text-faint);
+  flex-shrink: 0;
+}
+
+/* Unsaved buffer: the code sent is what the editor holds, which may differ from the file on disk. */
+.editor-dirty {
+  color: var(--sofia-primary);
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.editor-note {
+  color: var(--sofia-text-faint);
+  font-size: 0.6875rem;
+  align-self: center;
 }
 
 /* --- attachment strip --------------------------------------------------- */

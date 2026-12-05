@@ -1,0 +1,75 @@
+{
+  "name": "sofia-editor-bridge",
+  "displayName": "Sofia editor bridge",
+  "description": "Reports the files and selections you have open to a local Sofia harness, so its agents know exactly which code you mean.",
+  "version": "0.1.0",
+  "publisher": "sofia",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "sofia",
+    "agent",
+    "context"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "sofia.bridge.status",
+        "title": "Sofia: editor bridge status"
+      },
+      {
+        "command": "sofia.bridge.reconnect",
+        "title": "Sofia: reconnect the editor bridge"
+      }
+    ],
+    "configuration": {
+      "title": "Sofia editor bridge",
+      "properties": {
+        "sofia.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Report the files you have open and what you selected to the local Sofia harness. When off, nothing leaves this window."
+        },
+        "sofia.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:5199",
+          "description": "Base URL of the Sofia server."
+        },
+        "sofia.token": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Bearer token, only needed when the Sofia server does not run on this machine (pair a client first)."
+        },
+        "sofia.debounceMs": {
+          "type": "number",
+          "default": 250,
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "How long to wait after a selection/tab change before reporting it."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "watch": "tsc -w -p .",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.6.3"
+  }
+}

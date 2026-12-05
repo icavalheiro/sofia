@@ -211,6 +211,20 @@ dotnet publish src/Sofia.Desktop -c Release -r win-x64 --self-contained true -o 
 
 Sofia ships an ACP bridge (`sofia-acp`) so editors like Zed, JetBrains IDEs and Neovim can drive it over stdio. See `docs/acp.md`.
 
+## Know what you have open (VS Code editor bridge)
+
+`ide/vscode/` is a small companion extension that tells Sofia which files your VS Code window has open, which one you
+are looking at and what you selected — unsaved buffers included. The composer then shows one chip per open file of the
+workspace, you switch off whatever should not travel, and the agent receives the exact path, line range and code.
+Two tools cover the rest: `ide_state` (what is open right now) and `ide_open` (jump to a file/line from Sofia).
+
+```bash
+cd ide/vscode && npm install && npm run build && npx vsce package
+code --install-extension sofia-editor-bridge-0.1.0.vsix
+```
+
+See [`ide/vscode/README.md`](ide/vscode/README.md) and `docs/server_api.md` → "Editor bridge".
+
 ## License
 
 Sofia is free software: you can redistribute it and/or modify it under the terms

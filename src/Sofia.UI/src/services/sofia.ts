@@ -12,7 +12,7 @@
 import { reactive } from 'vue'
 import { HubConnectionBuilder, LogLevel, type HubConnection } from '@microsoft/signalr'
 
-import type { AttachmentDto, LspServerView, SearchResultDto, SofiaEvent } from '@/types'
+import type { AttachmentDto, IdeEditorDto, LspServerView, SearchResultDto, SofiaEvent } from '@/types'
 
 export type BackendPhase = 'checking' | 'needs-connection' | 'ready' | 'error'
 
@@ -332,6 +332,23 @@ export function installLspServer(
   id: string,
 ): Promise<{ ok: boolean; output: string; status: string }> {
   return api('POST', `/api/lsp/${encodeURIComponent(id)}/install`)
+}
+
+// --- editor bridge ---------------------------------------------------------------
+
+/** Live editor state (open files, selections) for one workspace folder. */
+export function getIdeState(workspacePath: string): Promise<{ editors: IdeEditorDto[] }> {
+  return api<{ editors: IdeEditorDto[] }>('GET', `/api/ide/state?path=${encodeURIComponent(workspacePath)}`)
+}
+
+/** Asks a connected editor to focus a file (and line). `delivered` is 0 when no editor is running. */
+export function openInEditor(
+  path: string,
+  line?: number,
+  editorId?: string,
+  workspacePath?: string,
+): Promise<{ delivered: number; line?: number; path?: string }> {
+  return api('POST', '/api/ide/open', { path, line, editorId, workspacePath })
 }
 
 /** Uploads one file (multipart field `file`) for a later prompt. */

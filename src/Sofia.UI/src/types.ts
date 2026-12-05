@@ -106,6 +106,8 @@ export interface MessageDto
   reasoningMode?: ReasoningModeId;
   /** Context updates (one bullet line each) the server attached to a user message. */
   contextNotes?: string[];
+  /** Editor selections the user attached to this prompt. */
+  editorContext?: EditorContextDto[];
   attachments?: AttachmentDto[];
   toolCalls?: ToolCallDto[];
   permission?: {
@@ -278,6 +280,12 @@ export interface ConfigDto
   readBeforeEdit: boolean;
   /** Browser the `browser` tool opens: 'auto' (first installed Chrome-family engine) or an engine id. */
   defaultBrowser: string;
+  /** Editor bridge: live open files/selections from VS Code and other editors. */
+  ide: {
+    enabled: boolean;
+    /** Selected text sent to the model per selection; longer ones are cut and marked truncated. */
+    maxSelectionChars: number;
+  };
   /** Language servers (LSP); see `LspServerView`. */
   lsp: {
     enabled: boolean;
@@ -287,6 +295,70 @@ export interface ConfigDto
   sandboxStatus: { available: boolean; backend: string; reason?: string };
   dataDir: string;
   configPath: string;
+}
+
+/** One caret or selection range inside an open editor file; lines are 1-based (`GET /api/ide/state`). */
+export interface IdeSelectionDto
+{
+  startLine: number;
+  endLine: number;
+  startColumn?: number;
+  endColumn?: number;
+  /** Selected text, capped by the server for transport; `chars` is the full length. */
+  text?: string;
+  chars?: number;
+  truncated?: boolean;
+}
+
+/** One file an editor has open. */
+export interface IdeFileDto
+{
+  /** Absolute path. */
+  path: string;
+  /** Path relative to the reported workspace folder. */
+  relPath?: string;
+  languageId?: string;
+  /** The file the user is looking at in that editor window. */
+  active?: boolean;
+  /** Unsaved changes in the buffer. */
+  dirty?: boolean;
+  lines?: number;
+  cursorLine?: number;
+  selections?: IdeSelectionDto[];
+}
+
+/** One editor window reporting live state (`GET /api/ide/state`, `ide.updated`). */
+export interface IdeEditorDto
+{
+  editorId: string;
+  editorName: string;
+  kind: string;
+  workspaceFolders: string[];
+  activeFile?: string;
+  files: IdeFileDto[];
+  /** When the server last heard from this editor. */
+  updatedAt: string;
+}
+
+/** `ide.updated` payload: the editor's new view, or a removal when `editor` is absent. */
+export interface IdeUpdateDto
+{
+  editorId: string;
+  editor?: IdeEditorDto;
+}
+
+/** An editor selection attached to a user message, as sent to the model inside `<editor_context>`. */
+export interface EditorContextDto
+{
+  path: string;
+  relPath: string;
+  languageId?: string;
+  startLine: number;
+  endLine: number;
+  text: string;
+  dirty?: boolean;
+  editorName?: string;
+  truncated?: boolean;
 }
 
 /** An installed browser the server can drive (`GET /api/browsers`). */
@@ -485,6 +557,8 @@ export interface Message
   time: string;
   /** Context updates the server attached to this user message. */
   contextNotes?: string[];
+  /** Editor selections the user attached to this prompt (rendered for the model as `<editor_context>`). */
+  editorContext?: EditorContextDto[];
   attachments?: Attachment[];
   model?: string;
   reasoning?: string;

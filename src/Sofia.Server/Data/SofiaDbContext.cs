@@ -86,6 +86,7 @@ public sealed class SofiaDbContext(DbContextOptions<SofiaDbContext> options) : D
             e.Property(x => x.Retry).HasJsonColumn();
             e.Property(x => x.Usage).HasJsonColumn();
             e.Property(x => x.ContextNotes).HasJsonColumn();
+            e.Property(x => x.EditorContext).HasJsonColumn();
             e.HasIndex(x => x.SessionId);
             e.HasIndex(x => x.Seq);
         });
@@ -113,6 +114,7 @@ public sealed class SofiaDbContext(DbContextOptions<SofiaDbContext> options) : D
             e.Property(x => x.SingleClientModels).HasJsonColumn();
             e.Property(x => x.MultiClientModels).HasJsonColumn();
             e.Property(x => x.Lsp).HasJsonColumn();
+            e.Property(x => x.Ide).HasJsonColumn();
         });
 
         b.Entity<CatalogCache>(e =>

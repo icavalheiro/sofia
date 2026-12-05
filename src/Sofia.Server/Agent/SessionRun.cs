@@ -11,6 +11,7 @@ using Sofia.Server.Data;
 using Sofia.Server.Domain;
 using Sofia.Server.Infrastructure;
 using Sofia.Server.Lsp;
+using Sofia.Server.Ide;
 using Sofia.Server.Providers;
 using Sofia.Server.Tools;
 using Sofia.Server.Vcs;
@@ -22,6 +23,9 @@ public sealed record PendingPrompt(string MessageId, string Kind, string Text, s
 {
     /// <summary>False for the prompt that starts a run: it is consumed at once, so clients need no "waiting" preview.</summary>
     public bool Announce { get; init; } = true;
+
+    /// <summary>Editor selections attached to this prompt, persisted on the user message and rendered into <see cref="Expanded"/>.</summary>
+    public List<EditorContextRef>? EditorContext { get; init; }
 
     public static PendingPrompt Compact() => new(Ids.New("msg"), "compact", "", null, []);
 
@@ -44,6 +48,7 @@ public sealed class RunServices(
     ModelGate gate,
     LspManager lsp,
     ImageAnalysisService imageAnalysis,
+    IdeStateStore ide,
     ILogger<SessionRun> log)
 {
     public ModelGate Gate => gate;
@@ -59,6 +64,7 @@ public sealed class RunServices(
     public GitService Git => git;
     public LspManager Lsp => lsp;
     public ImageAnalysisService ImageAnalysis => imageAnalysis;
+    public IdeStateStore Ide => ide;
     public ILogger<SessionRun> Log => log;
 }
 
@@ -370,6 +376,7 @@ public sealed class SessionRun : IToolHost
             Text = prompt.Text,
             Expanded = prompt.Expanded,
             Attachments = prompt.Attachments.Count > 0 ? prompt.Attachments : null,
+            EditorContext = prompt.EditorContext,
             Steered = steered,
             ContextNotes = contextNotes,
         });

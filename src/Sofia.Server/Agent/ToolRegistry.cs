@@ -6,6 +6,7 @@ using Sofia.Server.Search;
 using Sofia.Server.Events;
 using Sofia.Server.Data;
 using Sofia.Server.Domain;
+using Sofia.Server.Ide;
 using Sofia.Server.Infrastructure;
 using Sofia.Server.Mcp;
 using Sofia.Server.Tools;
@@ -15,11 +16,13 @@ namespace Sofia.Server.Agent;
 /// <summary>Builds the tool set for an agent in a workspace.</summary>
 public sealed class ToolRegistry(
     SofiaDb db, SofiaOptions options, McpManager mcp, SkillService skills, CommandService commands, AgentCatalog agents,
-    IHttpClientFactory httpFactory, IServer server, BrowserService browser, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search)
+    IHttpClientFactory httpFactory, IServer server, BrowserService browser, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search,
+    IdeStateStore ide)
 {
     private readonly ISessionSearch _search = search;
     private readonly IEventBus _bus = bus;
-    private static readonly HashSet<string> FolderOnly = ["read", "write", "edit", "apply_patch", Agents.ShellToolToken, "grep", "find", "ls", "task", "task:explore", "lsp", "lsp_rename"];
+    private readonly IdeStateStore _ide = ide;
+    private static readonly HashSet<string> FolderOnly = ["read", "write", "edit", "apply_patch", Agents.ShellToolToken, "grep", "find", "ls", "task", "task:explore", "lsp", "lsp_rename", "ide_state", "ide_open"];
 
     public List<ITool> For(AgentDefinition agent, Workspace workspace, string? sessionId = null)
     {
@@ -52,6 +55,8 @@ public sealed class ToolRegistry(
                 "memory" => new MemoryTool(db),
                 "lsp" => new LspTool(),
                 "lsp_rename" => new LspRenameTool(),
+                "ide_state" => new IdeStateTool(_ide),
+                "ide_open" => new IdeOpenTool(_ide),
                 "session_search" => new SessionSearchTool(_search, db),
                 "session_read" => new SessionReadTool(db),
                 "current_time" => new CurrentTimeTool(),

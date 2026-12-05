@@ -29,6 +29,8 @@ public static class EventTypes
     public const string ModelsUpdated = "models.updated";
     public const string BrowserUpdated = "browser.updated";
     public const string TasksUpdated = "tasks.updated";
+    /// <summary>An editor bridge client reported new state, or went away (`editor: null`).</summary>
+    public const string IdeUpdated = "ide.updated";
 }
 
 public interface IEventBus
