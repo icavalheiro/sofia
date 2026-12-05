@@ -1305,6 +1305,8 @@ function closeLightbox(): void {
 
 .msg-text {
   margin: 0;
+  /* Keep attached chips (attachments, editor selections) off the message text. */
+  padding-bottom: 2px;
   font-size: 0.9375rem;
   line-height: 1.6;
   color: var(--sofia-text);
@@ -1326,7 +1328,8 @@ function closeLightbox(): void {
   background: var(--sofia-surface-2);
   border: 1px solid var(--sofia-border);
   border-radius: 14px;
-  padding: 0.6rem 0.85rem;
+  /* The shorthand would drop the 2px bottom gap the base rule adds. */
+  padding: 0.6rem 0.85rem calc(0.6rem + 2px);
 }
 
 /* --- reasoning (the one beige "detail") ---------------------------------- */
@@ -1393,6 +1396,14 @@ function closeLightbox(): void {
 /* --- tool calls --------------------------------------------------------- */
 .msg-text + .tool-list {
   margin-top: 0.6rem;
+}
+
+/* The user message box has no outer margin, so an attachment or editor-context
+   row directly below it would sit flush against its border. */
+.msg-text + .img-gallery,
+.msg-text + .attachments,
+.msg-text + .msg-editor-chips {
+  margin-top: 0.4rem;
 }
 
 .tool-list {
