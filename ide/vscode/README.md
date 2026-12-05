@@ -1,5 +1,7 @@
 # Sofia editor bridge (VS Code)
 
+<img src="media/icon.png" alt="" width="96" height="96" align="right" />
+
 Tells a local [Sofia](../../README.md) harness which files this VS Code window has open, which one you are looking at
 and what you have selected, so an agent knows exactly which code you mean when you say "fix this function".
 

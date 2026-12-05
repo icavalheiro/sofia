@@ -5,6 +5,12 @@
   "version": "0.1.0",
   "publisher": "sofia",
   "license": "AGPL-3.0-only",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/icavalheiro/sofia.git",
+    "directory": "ide/vscode"
+  },
   "private": true,
   "engines": {
     "vscode": "^1.85.0"
