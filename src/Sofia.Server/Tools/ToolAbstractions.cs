@@ -235,4 +235,11 @@ public static class Schema
 
     public static JsonObject Array(string description, JsonObject items) =>
         new() { ["type"] = "array", ["description"] = description, ["items"] = items };
+
+    /// <summary>Free-form object (e.g. a property name → value map the tool interprets itself).</summary>
+    public static JsonObject AnyObject(string description) =>
+        new() { ["type"] = "object", ["description"] = description, ["additionalProperties"] = true };
+
+    /// <summary>Unconstrained value; only a description is advertised.</summary>
+    public static JsonObject Any(string description) => new() { ["description"] = description };
 }

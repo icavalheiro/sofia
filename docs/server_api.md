@@ -110,7 +110,8 @@ interface SessionDto extends ConversationSummaryDto {
   usage: UsageDto
   context: { used: number; limit: number; systemTokens?: number; toolTokens?: number }
           // tokens of the last request / model window; the optional split is an estimate of the frozen prefix
-          // (system prompt / tool schemas) — `used` covers them plus the messages
+          // (system prompt / tool schemas) — `used` covers them plus the messages. The prefix is frozen per
+          // conversation, so the split keeps its last values across steps (only a session that never ran has none)
   activeSkills: string[]
   queued: number          // follow-ups waiting in the inbox
   queuedMessages: { id: string; text: string; delivery: 'steer' | 'queue'; attachments: AttachmentDto[] }[]
@@ -565,6 +566,82 @@ interface LspServerView {
 
 Settings live in the global config (see below): `lsp = { enabled, autoDiagnostics, servers: { [id]: { enabled, command? } } }` — per-server `command` overrides the built-in command line. Config changes apply to new clients; use restart to pick them up on running ones.
 
+## Godot tools (`godot`, `godot_editor`)
+
+Native Godot 4 support, a superset of the `@coding-solo/godot-mcp` MCP server
+the same features are usually reached through. Both tools are folder-workspace
+only and appear for the `build` and `general` agents.
+
+`godot` (`ToolKind.Execute`, so it asks for permission; not available in plan
+mode) covers the engine, the project, the game process and scene **files**:
+
+- `version`, `list_projects` (`directory`, `recursive`), `project_info`;
+- `launch_editor` (starts `godot -e --path …` and tracks the process),
+  `editors`, `run` (`scene?`, `headless?`, `args?`), `stop`, `output` (`tail`);
+- `create_scene`, `add_node`, `set_property`, `remove_node`, `tree`,
+  `load_sprite`, `save_scene`, `export_mesh_library`, `get_uid`,
+  `resave_resources`.
+
+Scene actions shell out to a bundled GDScript (embedded in the server assembly,
+extracted to `<dataDir>/godot/scripts/godot_operations.gd`) exactly like the MCP:
+
+```text
+godot --headless --path <project> --script <script> <operation> '<json>'
+```
+
+It uses `PackedScene.pack()` + `ResourceSaver.save()`, so Godot itself writes the
+`.tscn`; the script prints one machine line `__SOFIA__ {"ok":true,"data":{…}}`
+and exits non-zero on failure, which is what the tool reads (no `stderr`
+substring guessing). Each call has a timeout (default 120 s, `timeout` up to
+600 s) and kills the whole process tree on expiry.
+
+Property values are typed: `"Vector2(64, 32)"`, `"Color(1,0,0,1)"`,
+`"NodePath(\"../Player\")"`, `&"group"`, `"res://icon.svg"`, or the explicit
+`{"__type":"Vector2","value":[64,32]}` form; enums accept the member name. Every
+property is validated against the node's property list and reported in
+`warnings` when it does not exist or its type does not match.
+
+`godot_editor` (`ToolKind.Write`) edits the scene **open in the running Godot
+editor** — including unsaved changes — through the `sofia_bridge` addon:
+`status`, `install`, `uninstall`, `open_scene`, `scenes`, `tree`, `node`,
+`add_node`, `set_property`, `delete_node`, `duplicate_node`, `select`, `save`,
+`reload`, `close_scene`, `play` (`main|current|scene`), `stop_play`. Node
+creation/removal/duplication and property changes go through
+`EditorUndoRedoManager`, so the user can undo them with Ctrl+Z.
+
+### Editor bridge protocol
+
+`install` writes `<project>/addons/sofia_bridge/{plugin.cfg,plugin.gd,commands.gd,bridge.json}`
+from embedded resources and adds `res://addons/sofia_bridge/plugin.cfg` to
+`project.godot`'s `[editor_plugins] enabled=` list (backup:
+`project.godot.sofia.bak`; no other line is touched). The addon is **never**
+installed automatically and must be enabled by restarting the editor; Godot reads
+the plugin list at startup.
+
+The addon **dials out** to the server on `127.0.0.1:<godotBridgePort>` (nothing
+listens inside the project, several editors can connect at once). Messages are
+newline-delimited JSON:
+
+```text
+plugin → server  {"t":"hello","protocol":1,"token":"…","project":"D:/proj","engine":"4.7.2.stable.mono"}
+server → plugin  {"t":"welcome","protocol":1}
+server → plugin  {"id":"7","op":"scene.tree","params":{…}}
+plugin → server  {"id":"7","ok":true,"result":{…}} | {"id":"7","ok":false,"error":{"code":"…","message":"…"}}
+```
+
+The token is generated per project on first install and stored in
+`<dataDir>/godot/bridges.json`; a connection with an unknown project or a wrong
+token is rejected. All editor API calls run in the plugin's `_process` (main
+thread). Structured errors: `no_scene`, `scene_unsaved`, `unknown_class`,
+`bad_property`, `not_found`, `unknown_op`, plus `auth`/`protocol_mismatch` at
+handshake time; the tool turns "not connected" into an actionable message
+(addon missing vs editor closed vs restart needed).
+
+Limits: the bridge cannot read the running game's scene tree or console (the
+editor's debugger docks own those messages and do not expose them to plugins);
+use `godot run`/`output` for game output. `godot_editor` and `godot` should not
+edit the same scene at the same time.
+
 ## Background processes
 
 Long-running commands (dev servers, watchers) started by the agent's processes
@@ -699,6 +776,8 @@ interface ConfigDto {
   applyPatch: 'auto' | 'always' | 'never'  // exposure of the apply_patch tool (default 'auto')
   readBeforeEdit: boolean       // require a fresh read before edit/apply_patch/write-over-existing (default true)
   defaultBrowser: string        // browser the `browser` tool opens: 'auto' (first installed Chromium-family) or an engine id (default 'auto')
+  godotPath: string             // Godot executable used by the `godot`/`godot_editor` tools; '' = auto-discover (GODOT_PATH, PATH, usual install folders)
+  godotBridgePort: number       // loopback port of the Godot editor bridge (0–65535, default 6515; 0 = pick a free port at startup)
   sandboxStatus: { available: boolean; backend: string; reason?: string }  // read-only
   lsp: {                        // language servers (see "Language servers (LSP)")
     enabled: boolean            // global switch for all LSP features

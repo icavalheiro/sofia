@@ -475,6 +475,8 @@ const config = ref<ConfigDto | null>(null)
 const configError = ref<string | null>(null)
 const shellDraft = ref('')
 const searxngDraft = ref('')
+const godotPathDraft = ref('')
+const godotBridgePortDraft = ref<number | string>('')
 
 async function refreshConfig(): Promise<void> {
   configError.value = null
@@ -482,6 +484,8 @@ async function refreshConfig(): Promise<void> {
     config.value = await api<ConfigDto>('GET', '/api/config')
     shellDraft.value = config.value?.shell ?? ''
     searxngDraft.value = config.value?.searxngUrl ?? ''
+    godotPathDraft.value = config.value?.godotPath ?? ''
+    godotBridgePortDraft.value = config.value?.godotBridgePort ?? 6515
   } catch (e) {
     config.value = null
     configError.value = failure(e)
@@ -622,6 +626,17 @@ function saveSearxng(): void {
 
 function saveDefaultBrowser(event: Event): void {
   void saveConfig({ defaultBrowser: (event.target as HTMLSelectElement).value })
+}
+
+function saveGodotPath(): void {
+  if (!config.value || godotPathDraft.value.trim() === config.value.godotPath) return
+  void saveConfig({ godotPath: godotPathDraft.value.trim() })
+}
+
+function saveGodotBridgePort(): void {
+  const value = Number(godotBridgePortDraft.value)
+  if (!Number.isFinite(value)) return
+  void saveConfig({ godotBridgePort: Math.min(65535, Math.max(0, Math.round(value))) })
 }
 
 watch(
@@ -1230,6 +1245,38 @@ onBeforeUnmount(stopEvents)
                         {{ engine.label }}
                       </option>
                     </select>
+                  </div>
+
+                  <div class="row">
+                    <span class="row-text">
+                      <span class="row-title">{{ t('settings.godotPath') }}</span>
+                      <span class="row-sub">{{ t('settings.godotPathSub') }}</span>
+                    </span>
+                    <input
+                      v-model="godotPathDraft"
+                      class="field-input cfg-input"
+                      placeholder="auto"
+                      autocomplete="off"
+                      spellcheck="false"
+                      @change="saveGodotPath"
+                      @keyup.enter="saveGodotPath"
+                    />
+                  </div>
+
+                  <div class="row">
+                    <span class="row-text">
+                      <span class="row-title">{{ t('settings.godotBridgePort') }}</span>
+                      <span class="row-sub">{{ t('settings.godotBridgePortSub') }}</span>
+                    </span>
+                    <input
+                      v-model="godotBridgePortDraft"
+                      type="number"
+                      min="0"
+                      max="65535"
+                      class="field-input cfg-input"
+                      @change="saveGodotBridgePort"
+                      @keyup.enter="saveGodotBridgePort"
+                    />
                   </div>
 
                   <label class="row">

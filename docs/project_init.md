@@ -27,7 +27,11 @@ src/Sofia.Server/
 │                              #   discovery, model catalog, limits/pricing table
 ├── Tools/                     # read, write, edit, apply_patch (Codex-style patches + PatchParser +
 │                              #   ReadTracker), ls, find, grep, bash/powershell, web_fetch, web_search,
-│                              #   browser, question, task, skill, notes, memory, sofia_info
+│                              #   browser, godot, godot_editor, question, task, skill, notes, memory, sofia_info
+├── Godot/                     # GodotEngine (engine discovery, headless operations runner, game/editor
+│                              #   processes), GodotBridge (loopback TCP server the addon dials out to),
+│                              #   GodotBridgeInstaller (writes addons/sofia_bridge and project.godot), and the
+│                              #   embedded GDScript assets (Scripts/godot_operations.gd, Bridge/*.gd)
 ├── Browser/                   # BrowserCatalog (installed engines), BrowserLauncher (CDP attach /
 │                              #   Firefox BiDi), BrowserInstanceStore (re-attach records), session + service
 ├── Agent/                     # AgentService, SessionRun (the loop), prompts,
@@ -397,6 +401,39 @@ and long-polls `GET /api/ide/commands` for "open this file at that line".
 
 `IdeJson`-style payloads ride the existing `HasJsonColumn()` mapping, and the columns are
 added to an existing store by `SofiaDb.EnsureColumns()`.
+
+## Godot (`Godot/`, `Tools/GodotTool.cs`, `Tools/GodotEditorTool.cs`)
+
+Two native tools replace the `@coding-solo/godot-mcp` MCP server and go beyond it.
+
+`godot` (**`ToolKind.Execute`**, so folder workspaces only and blocked in plan mode) owns the engine
+(`GodotEngine.Resolve()`: configured path → `GODOT_PATH` → `PATH` → platform probes; cached
+`--version`), project metadata, the game process and scene **files**. Scene actions run the embedded
+`Godot/Scripts/godot_operations.gd` (extracted to `<dataDir>/godot/scripts/`) exactly like the MCP —
+`godot --headless --path <project> --script <script> <operation> '<json>'` — but the script prints a
+machine-readable line (`__SOFIA__ {"ok":true,"data":…}`) and exits non-zero on failure, every call has
+a timeout that kills the process tree, and property values are typed (`"Vector2(64, 32)"`,
+`"Color(1,0,0,1)"`, `{"__type":"Vector2","value":[64,32]}`, `res://` resources, enum names). Unknown
+or mistyped properties come back per property in `warnings` instead of being silently dropped.
+`run`/`output` keep a per-conversation output ring buffer that survives the game exiting, and
+`launch_editor` tracks the editor process so it can be stopped (and is stopped on shutdown); deleting
+a conversation kills both through `GodotCleanupHandler`.
+
+`godot_editor` (**`ToolKind.Write`**, permission-prompted) edits the scene **open in the running
+editor**, including unsaved changes, via the `sofia_bridge` addon: `GodotBridge` is a loopback
+`TcpListener` the plugin **dials out to** (nothing in the project listens; several editors can be
+connected at once), newline-delimited JSON, per-project token stored in
+`<dataDir>/godot/bridges.json`, one response per request id. `GodotBridgeInstaller` writes
+`addons/sofia_bridge/{plugin.cfg,plugin.gd,commands.gd,bridge.json}` and adds
+`res://addons/sofia_bridge/plugin.cfg` to `project.godot`'s `[editor_plugins] enabled=` list
+(backup `project.godot.sofia.bak`, other lines untouched); Godot only reads that list at startup, so
+the editor must be restarted. The plugin's `commands.gd` runs all editor API calls in `_process`
+(main thread) and routes mutations through `EditorUndoRedoManager`, so every agent change is a normal
+undo step (`Ctrl+Z`).
+
+Limits: the bridge cannot read the running game's tree or console (the editor's built-in debugger
+handlers are not exposed to plugins); use `godot run`/`output` for that. No eval action is exposed —
+GDScript injection would be arbitrary code execution inside the user's project.
 
 ## Browser (`Browser/`, `Tools/BrowserTool.cs`)
 

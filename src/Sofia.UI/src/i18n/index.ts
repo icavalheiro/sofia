@@ -200,6 +200,12 @@ const en: Dict = {
   'settings.tab.appearance': 'Appearance',
   'settings.done': 'Done',
   'settings.reset': 'Reset to defaults',
+  'settings.godotPath': 'Godot engine path',
+  'settings.godotPathSub':
+    'Executable used by the godot tools; empty = auto-discover (GODOT_PATH, PATH, usual install folders).',
+  'settings.godotBridgePort': 'Godot bridge port',
+  'settings.godotBridgePortSub':
+    'Loopback port the editor addon connects to; 0 = automatic. Changing it requires reinstalling the bridge addon (godot_editor install).',
   'settings.defaultBrowser': 'Default browser',
   'settings.defaultBrowserSub':
     'Browser the agent opens in a window on this machine. Chrome-family browsers are started by Sofia and driven over CDP; Firefox is experimental and cannot be re-attached after a restart.',
@@ -516,6 +522,12 @@ const pt: Dict = {
   'settings.tab.appearance': 'Aparência',
   'settings.done': 'Concluído',
   'settings.reset': 'Restaurar padrões',
+  'settings.godotPath': 'Caminho do Godot',
+  'settings.godotPathSub':
+    'Executável usado pelas ferramentas godot; vazio = detecção automática (GODOT_PATH, PATH, pastas usuais).',
+  'settings.godotBridgePort': 'Porta da ponte do Godot',
+  'settings.godotBridgePortSub':
+    'Porta local à qual o addon do editor se conecta; 0 = automática. Mudá-la exige reinstalar o addon (godot_editor install).',
   'settings.defaultBrowser': 'Navegador padrão',
   'settings.defaultBrowserSub':
     'Navegador que o agente abre numa janela desta máquina. Navegadores da família Chrome são iniciados pela Sofia e controlados por CDP; o Firefox é experimental e não pode ser reconectado depois de reiniciar o servidor.',
@@ -814,6 +826,12 @@ const es: Dict = {
   'settings.tab.appearance': 'Apariencia',
   'settings.done': 'Listo',
   'settings.reset': 'Restablecer',
+  'settings.godotPath': 'Ruta del motor Godot',
+  'settings.godotPathSub':
+    'Ejecutable que usan las herramientas godot; vacío = detección automática (GODOT_PATH, PATH, carpetas habituales).',
+  'settings.godotBridgePort': 'Puerto del puente de Godot',
+  'settings.godotBridgePortSub':
+    'Puerto local al que se conecta el complemento del editor; 0 = automático. Cambiarlo exige reinstalar el complemento (godot_editor install).',
   'settings.defaultBrowser': 'Navegador predeterminado',
   'settings.defaultBrowserSub':
     'Navegador que abre el agente en una ventana de esta máquina. Los navegadores de la familia Chrome los inicia Sofia y se controlan por CDP; Firefox es experimental y no puede reconectarse tras reiniciar el servidor.',
@@ -1069,6 +1087,12 @@ const fr: Dict = {
   'settings.tab.appearance': 'Apparence',
   'settings.done': 'Terminé',
   'settings.reset': 'Réinitialiser',
+  'settings.godotPath': 'Chemin du moteur Godot',
+  'settings.godotPathSub':
+    "Exécutable utilisé par les outils godot ; vide = détection automatique (GODOT_PATH, PATH, dossiers habituels).",
+  'settings.godotBridgePort': 'Port du pont Godot',
+  'settings.godotBridgePortSub':
+    "Port local auquel l'extension de l'éditeur se connecte ; 0 = automatique. Le changer impose de réinstaller l'extension (godot_editor install).",
   'settings.defaultBrowser': 'Navigateur par défaut',
   'settings.defaultBrowserSub':
     'Navigateur que l’agent ouvre dans une fenêtre sur cette machine. Les navigateurs de la famille Chrome sont lancés par Sofia et pilotés via CDP ; Firefox est expérimental et ne peut pas être rattaché après un redémarrage.',
@@ -1324,6 +1348,11 @@ const zh: Dict = {
   'settings.tab.appearance': '外观',
   'settings.done': '完成',
   'settings.reset': '恢复默认',
+  'settings.godotPath': 'Godot 引擎路径',
+  'settings.godotPathSub': 'godot 工具使用的可执行文件；留空表示自动检测（GODOT_PATH、PATH 和常见安装目录）。',
+  'settings.godotBridgePort': 'Godot 桥接端口',
+  'settings.godotBridgePortSub':
+    '编辑器插件连接的本机端口；0 表示自动。更改后需要重新安装插件（godot_editor install）。',
   'settings.defaultBrowser': '默认浏览器',
   'settings.defaultBrowserSub':
     '智能体在本机窗口中打开的浏览器。Chrome 系列由 Sofia 启动并通过 CDP 控制；Firefox 为实验性支持，重启后无法重新连接。',
@@ -1577,6 +1606,12 @@ const ja: Dict = {
   'settings.tab.appearance': '外観',
   'settings.done': '完了',
   'settings.reset': 'デフォルトに戻す',
+  'settings.godotPath': 'Godot エンジンのパス',
+  'settings.godotPathSub':
+    'godot ツールが使う実行ファイル。空欄なら自動検出（GODOT_PATH、PATH、一般的なインストール先）。',
+  'settings.godotBridgePort': 'Godot ブリッジのポート',
+  'settings.godotBridgePortSub':
+    'エディタープラグインが接続するループバックポート。0 で自動。変更後はプラグインの再インストールが必要です（godot_editor install）。',
   'settings.defaultBrowser': '既定のブラウザー',
   'settings.defaultBrowserSub':
     'エージェントがこのマシンのウィンドウで開くブラウザー。Chrome 系は Sofia が起動して CDP で操作します。Firefox は試験的で、再起動後に再接続できません。',

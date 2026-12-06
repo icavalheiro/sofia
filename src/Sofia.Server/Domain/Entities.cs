@@ -549,6 +549,10 @@ public sealed class ServerConfig
     public LspConfig Lsp { get; set; } = new();
     /// <summary>Browser the `browser` tool opens: 'auto' (first installed Chromium-family engine) or a catalog id.</summary>
     public string DefaultBrowser { get; set; } = "auto";
+    /// <summary>Path to the Godot executable used by the `godot` and `godot_editor` tools; '' = auto-discover (GODOT_PATH, PATH, usual install folders).</summary>
+    public string GodotPath { get; set; } = "";
+    /// <summary>Loopback port the Godot editor bridge listens on for the `sofia_bridge` addon (0 = pick a free port at startup).</summary>
+    public int GodotBridgePort { get; set; } = 6515;
     /// <summary>
     /// Editor bridge settings (live open files and selections from VS Code and other editors). Null in rows written
     /// before the column existed; <c>SofiaDb.GetConfig</c> fills it in.

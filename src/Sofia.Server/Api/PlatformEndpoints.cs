@@ -58,6 +58,10 @@ public sealed record ConfigPatch
     public bool? ReadBeforeEdit { get; init; }
     /// <summary>'auto' or a browser catalog id (chrome, edge, brave, vivaldi, opera, chromium, firefox).</summary>
     public string? DefaultBrowser { get; init; }
+    /// <summary>Godot executable path; '' auto-discovers (GODOT_PATH, PATH, usual install folders).</summary>
+    public string? GodotPath { get; init; }
+    /// <summary>Loopback port for the Godot editor bridge (0 = pick a free port at startup).</summary>
+    public int? GodotBridgePort { get; init; }
     public LspConfigPatch? Lsp { get; init; }
     /// <summary>Editor bridge (live editor state) settings.</summary>
     public IdeConfigPatch? Ide { get; init; }
@@ -478,6 +482,18 @@ public static class PlatformEndpoints
                     throw new ArgumentException($"defaultBrowser must be 'auto' or one of: {string.Join(", ", BrowserCatalog.Ids)}.");
                 config.DefaultBrowser = browser;
             }
+            if (body.GodotPath is { } godotPath)
+            {
+                var trimmed = godotPath.Trim().Trim('"');
+                if (trimmed.Length > 0 && trimmed != "godot" && !File.Exists(trimmed))
+                    throw new ArgumentException($"Godot executable not found: {trimmed}");
+                config.GodotPath = trimmed;
+            }
+            if (body.GodotBridgePort is { } godotPort)
+            {
+                if (godotPort is < 0 or > 65535) throw new ArgumentException("godotBridgePort must be between 0 and 65535 (0 = automatic).");
+                config.GodotBridgePort = godotPort;
+            }
             if (body.Lsp is { } lspPatch)
             {
                 if (lspPatch.Enabled is { } lspEnabled) config.Lsp.Enabled = lspEnabled;
@@ -561,6 +577,8 @@ public static class PlatformEndpoints
             c.ApplyPatch,
             c.ReadBeforeEdit,
             c.DefaultBrowser,
+            c.GodotPath,
+            c.GodotBridgePort,
             lsp = new { c.Lsp.Enabled, c.Lsp.AutoDiagnostics, c.Lsp.Servers },
             ide = new { enabled = c.Ide?.Enabled ?? true, maxSelectionChars = c.Ide?.MaxSelectionChars ?? 20_000 },
             sandboxStatus = new { available = status.Available, backend = status.Backend, reason = status.Reason },

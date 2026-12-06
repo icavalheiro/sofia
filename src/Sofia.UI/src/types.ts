@@ -286,6 +286,10 @@ export interface ConfigDto
   readBeforeEdit: boolean;
   /** Browser the `browser` tool opens: 'auto' (first installed Chrome-family engine) or an engine id. */
   defaultBrowser: string;
+  /** Godot executable used by the `godot` tools; '' = auto-discover (GODOT_PATH, PATH, usual install folders). */
+  godotPath: string;
+  /** Loopback port the Godot editor bridge listens on (0 = pick a free port at startup). */
+  godotBridgePort: number;
   /** Editor bridge: live open files/selections from VS Code and other editors. */
   ide: {
     enabled: boolean;

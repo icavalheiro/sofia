@@ -17,12 +17,12 @@ namespace Sofia.Server.Agent;
 public sealed class ToolRegistry(
     SofiaDb db, SofiaOptions options, McpManager mcp, SkillService skills, CommandService commands, AgentCatalog agents,
     IHttpClientFactory httpFactory, IServer server, BrowserService browser, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search,
-    IdeStateStore ide)
+    IdeStateStore ide, Godot.GodotEngine godot, Godot.GodotBridge godotBridge, Godot.GodotBridgeInstaller godotInstaller)
 {
     private readonly ISessionSearch _search = search;
     private readonly IEventBus _bus = bus;
     private readonly IdeStateStore _ide = ide;
-    private static readonly HashSet<string> FolderOnly = ["read", "write", "edit", "apply_patch", Agents.ShellToolToken, "grep", "find", "ls", "task", "task:explore", "lsp", "lsp_rename", "ide_state", "ide_open"];
+    private static readonly HashSet<string> FolderOnly = ["read", "write", "edit", "apply_patch", Agents.ShellToolToken, "grep", "find", "ls", "task", "task:explore", "lsp", "lsp_rename", "ide_state", "ide_open", "godot", "godot_editor"];
 
     public List<ITool> For(AgentDefinition agent, Workspace workspace, string? sessionId = null)
     {
@@ -47,6 +47,8 @@ public sealed class ToolRegistry(
                 "web_search" => new WebSearchTool(httpFactory),
                 "browser" => new BrowserTool(browser, SaveImage),
                 "processes" => new ProcessesTool(processes, shell),
+                "godot" => new GodotTool(godot),
+                "godot_editor" => new GodotEditorTool(godot, godotBridge, godotInstaller),
                 "question" => new QuestionTool(),
                 "task" => TaskFor(agents.Delegable(dir)),
                 "task:explore" => TaskFor(agents.Delegable(dir, readOnlyOnly: true)),

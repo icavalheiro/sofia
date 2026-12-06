@@ -160,6 +160,15 @@ public sealed class SofiaInfoTool(
             var target = s.Transport == "web" ? Redact(s.Url) : Executable(s.Command);
             sb.AppendLine($"- {s.Name} (id {s.Id}) {s.Transport} {target} — {(s.Enabled ? "enabled" : "disabled")}, {s.Status}, {s.Tools} tools{(s.Error is null ? "" : $", error: {Text.FirstLine(s.Error, 120)}")}");
         }
+        if (list.Any(s => s.Name.Contains("godot", StringComparison.OrdinalIgnoreCase)
+                          || s.Command.Contains("godot", StringComparison.OrdinalIgnoreCase)
+                          || s.ToolNames.Any(t => t is "launch_editor" or "create_scene")))
+        {
+            sb.AppendLine();
+            sb.AppendLine("A Godot MCP server is configured. Sofia has native `godot` and `godot_editor` tools that cover it "
+                + "(engine/project/scene files headlessly, plus live edits of the open editor scene); disabling the MCP server "
+                + "avoids duplicated tools and wasted prompt tokens.");
+        }
         return sb.ToString();
     }
 

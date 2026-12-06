@@ -85,6 +85,12 @@ builder.Services.AddSingleton<BrowserService>();
 builder.Services.AddSingleton<ProcessManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProcessManager>());
 builder.Services.AddSingleton<IEventHandler, ProcessCleanupHandler>();
+builder.Services.AddSingleton<Sofia.Server.Godot.GodotEngine>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Sofia.Server.Godot.GodotEngine>());
+builder.Services.AddSingleton<Sofia.Server.Godot.GodotBridge>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Sofia.Server.Godot.GodotBridge>());
+builder.Services.AddSingleton<Sofia.Server.Godot.GodotBridgeInstaller>();
+builder.Services.AddSingleton<IEventHandler, Sofia.Server.Godot.GodotCleanupHandler>();
 builder.Services.AddSingleton<IEventHandler, BrowserCleanupHandler>();
 builder.Services.AddHostedService<BrowserStartupService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<McpManager>());
@@ -165,3 +171,4 @@ app.Lifetime.ApplicationStopping.Register(() =>
 app.Run();
 
 public partial class Program;
+

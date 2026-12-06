@@ -27,6 +27,15 @@
     <InternalsVisibleTo Include="Sofia.Server.Tests" />
   </ItemGroup>
 
+  <!-- Godot tool assets: the headless operations script and the editor bridge addon ship inside the assembly and
+       are extracted on demand (data dir scripts and the project's addons folder respectively). -->
+  <ItemGroup>
+    <EmbeddedResource Include="Godot/Scripts/godot_operations.gd" LogicalName="Sofia.Server.Godot.Scripts.godot_operations.gd" />
+    <EmbeddedResource Include="Godot/Bridge/plugin.cfg" LogicalName="Sofia.Server.Godot.Bridge.plugin.cfg" />
+    <EmbeddedResource Include="Godot/Bridge/plugin.gd" LogicalName="Sofia.Server.Godot.Bridge.plugin.gd" />
+    <EmbeddedResource Include="Godot/Bridge/commands.gd" LogicalName="Sofia.Server.Godot.Bridge.commands.gd" />
+  </ItemGroup>
+
   <!-- Boot-time floor of the runtime model catalog (models.dev). Regenerate it with
        `node script/update-model-snapshot.mjs`; the build tolerates it being absent, in which case the
        catalog relies on the network and on the constants in ModelLimits. -->
