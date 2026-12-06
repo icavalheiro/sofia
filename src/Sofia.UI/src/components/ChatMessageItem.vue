@@ -1305,7 +1305,7 @@ function closeLightbox(): void {
 
 .msg-text {
   margin: 0;
-  /* Keep attached chips (attachments, editor selections) off the message text. */
+  /* A little air below the text so the block that follows never touches it. */
   padding-bottom: 2px;
   font-size: 0.9375rem;
   line-height: 1.6;
@@ -1328,8 +1328,11 @@ function closeLightbox(): void {
   background: var(--sofia-surface-2);
   border: 1px solid var(--sofia-border);
   border-radius: 14px;
-  /* The shorthand would drop the 2px bottom gap the base rule adds. */
-  padding: 0.6rem 0.85rem calc(0.6rem + 2px);
+  padding: 0.6rem 0.85rem;
+  /* Everything the message carries (chips, thumbnails, images, context
+     updates) sits below the box and must not touch its border: the body is a
+     flex column, so one margin here separates the box from any of them. */
+  margin-bottom: 0.4rem;
 }
 
 /* --- reasoning (the one beige "detail") ---------------------------------- */
@@ -1398,11 +1401,11 @@ function closeLightbox(): void {
   margin-top: 0.6rem;
 }
 
-/* The user message box has no outer margin, so an attachment or editor-context
-   row directly below it would sit flush against its border. */
-.msg-text + .img-gallery,
-.msg-text + .attachments,
-.msg-text + .msg-editor-chips {
+/* An assistant answer has no box, so a chip row rendered right under its text
+   would still touch it. */
+.msg--assistant .msg-text + .img-gallery,
+.msg--assistant .msg-text + .attachments,
+.msg--assistant .msg-text + .msg-editor-chips {
   margin-top: 0.4rem;
 }
 
