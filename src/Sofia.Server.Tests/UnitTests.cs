@@ -1116,7 +1116,7 @@ public class HistoryPruningTests
             Assert.DoesNotContain(prunedUser.Content, p => p.ImageBase64 is not null);
 
             var freshUser = users[^1];
-            Assert.True(freshUser.Content.Any(p => p.ImageBase64 is not null));
+            Assert.Contains(freshUser.Content, p => p.ImageBase64 is not null);
         }
         finally { File.Delete(path); }
     }
@@ -1177,7 +1177,7 @@ public class SubfolderInstructionsTests
         try
         {
             var files = Ctx.SubfolderFiles(root, PathUtil.Resolve(root, "x.ts"));
-            Assert.Empty(files.Select(f => f.Path).Where(p => string.Equals(p, Path.Combine(root, "AGENTS.md"), StringComparison.OrdinalIgnoreCase)));
+            Assert.DoesNotContain(files.Select(f => f.Path), p => string.Equals(p, Path.Combine(root, "AGENTS.md"), StringComparison.OrdinalIgnoreCase));
         }
         finally { DeleteDir(root); }
     }

@@ -62,7 +62,7 @@ public class IdeStateStoreTests
         Assert.Equal("src/app.ts", editor.Files[0].RelPath?.Replace('\\', '/'));
         Assert.True(editor.Files[0].Active);
         Assert.True(editor.Files[0].Dirty);
-        Assert.Equal(1, editor.Files[0].Selections.Count);
+        Assert.Single(editor.Files[0].Selections);
 
         // Asking for a folder only one editor works in keeps the other editor out of the answer.
         Assert.Equal("ed-2", Assert.Single(store.State(other).Editors).EditorId);

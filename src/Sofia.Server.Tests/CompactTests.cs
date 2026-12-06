@@ -27,7 +27,7 @@ public class CompactTests : IDisposable
         Assert.Equal(expected, SofiaDb.NeedsVacuum(free, total));
 
     [Fact]
-    public void ARequestedShrinkRunsInTheBackgroundAndReclaimsTheSpace()
+    public async Task ARequestedShrinkRunsInTheBackgroundAndReclaimsTheSpace()
     {
         long freeBefore, totalBefore;
         using (var db = new SofiaDb(_path))
@@ -42,7 +42,8 @@ public class CompactTests : IDisposable
             watch.Stop();
             Assert.True(watch.ElapsedMilliseconds < 1000, $"Compact blocked for {watch.ElapsedMilliseconds} ms");
 
-            Assert.True(db.PendingShrink().Wait(TimeSpan.FromSeconds(30)));
+            // Awaiting the background task surfaces a failed shrink and a clear timeout instead of blocking the thread.
+            await db.PendingShrink().WaitAsync(TimeSpan.FromSeconds(30));
         }
 
         var (free, total) = Counts();

@@ -215,16 +215,20 @@ public class BrowserProfileSweepTests : IDisposable
         using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
             result = Sweep(_root);
 
-        Assert.Equal(new[] { "ses_other" }, result.Deleted);
         if (OperatingSystem.IsWindows())
         {
             // Windows refuses to unlink an open file; the profile stays for the next sweep.
+            Assert.Equal(new[] { "ses_other" }, result.Deleted);
             Assert.Equal(new[] { "ses_locked" }, result.Failed);
             Assert.True(Directory.Exists(locked));
         }
         else
         {
+            // Unix unlinks an open file: the directory goes away, the open handle keeps reading its inode, and the
+            // sweep reports nothing as failed. Enumeration order is filesystem dependent, hence the sort.
+            Assert.Equal(new[] { "ses_locked", "ses_other" }, result.Deleted.Order());
             Assert.Empty(result.Failed);
+            Assert.False(Directory.Exists(locked));
         }
     }
 

@@ -378,7 +378,7 @@ public class LspTests
         Assert.Equal("n", m2["method"]?.ToString());
 
         // Complete the channel: the next read must return EOF (null).
-        pipe.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        await pipe.DisposeAsync();
         Assert.Null(await reader.ReadAsync(CancellationToken.None));
     }
 

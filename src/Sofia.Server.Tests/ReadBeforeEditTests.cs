@@ -159,7 +159,7 @@ public class ReadBeforeEditTests : IDisposable
 
         var ctx = Ctx(db, "s1", _dir);
         new ReadTracker(db).RecordRead("s1", file);
-        Assert.Equal(1, db.FileReads.Find(r => r.SessionId == "s1").Count());
+        Assert.Single(db.FileReads.Find(r => r.SessionId == "s1"));
 
         db.DeleteSession("s1");
         Assert.Empty(db.FileReads.FindAll());

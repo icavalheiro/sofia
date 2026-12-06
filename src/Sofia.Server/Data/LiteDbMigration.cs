@@ -249,9 +249,14 @@ internal static class LiteDbMigration
 
         // The header is readable, but a writer attached to the file (a running 0.x server) would give us a torn
         // import and its own share mode is what would make LiteDB fail later with a confusing error.
+        //
+        // Exclusive sharing, not just "readers allowed": on Unix .NET turns FileShare into an advisory flock
+        // (FileShare.None -> LOCK_EX, every other value -> LOCK_SH, so a shared request is compatible with the
+        // writer and detects nothing). Only an exclusive request fails on both platforms while somebody else
+        // holds the file. On network filesystems, where flock is not supported, the probe is a no-op.
         try
         {
-            using var _ = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var _ = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
         }
         catch (IOException)
         {

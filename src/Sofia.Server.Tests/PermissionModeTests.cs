@@ -85,6 +85,8 @@ public class PermissionModeTests : IDisposable
             || Answered(s));
 
         Assert.DoesNotContain(session.GetProperty("messages").EnumerateArray(), m => m.TryGetProperty("permission", out _));
+        // The answer is persisted a moment before the run reports itself idle; settle instead of racing it.
+        session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
         Assert.Equal("idle", session.GetProperty("status").GetString());
         Assert.Equal("hi\n", (await File.ReadAllTextAsync(Path.Combine(_project, "hello.txt"))).Replace("\r\n", "\n"));
     }
