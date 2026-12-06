@@ -793,6 +793,23 @@ public sealed class AgentLoopTests : IDisposable
     }
 
     [Fact]
+    public async Task SessionAcceptsXHighReasoningAndRejectsUnknownLevels()
+    {
+        var http = _factory.CreateClient();
+        var workspace = await Post(http, "/api/workspaces", new { kind = "chat" });
+        var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
+
+        var patched = await http.PatchAsJsonAsync($"/api/sessions/{sessionId}", new { reasoningMode = "xhigh" });
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+        var session = await patched.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("xhigh", session.GetProperty("reasoningMode").GetString());
+        Assert.Equal("xhigh", (await http.GetFromJsonAsync<JsonElement>($"/api/sessions/{sessionId}")).GetProperty("reasoningMode").GetString());
+
+        var bad = await http.PatchAsJsonAsync($"/api/sessions/{sessionId}", new { reasoningMode = "max" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
+    [Fact]
     public async Task RunsCustomCommandsWithTheirAgentAndArguments()
     {
         var data = Path.Combine(_home, "data");

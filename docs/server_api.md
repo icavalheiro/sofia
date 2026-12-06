@@ -106,7 +106,7 @@ interface SessionDto extends ConversationSummaryDto {
   modelId: string
   agent: string           // 'build' | 'plan' | custom
   permissionMode: 'read-only' | 'ask' | 'plan' | 'workspace' | 'full'
-  reasoningMode: 'off' | 'low' | 'medium' | 'high'
+  reasoningMode: 'off' | 'low' | 'medium' | 'high' | 'xhigh'
   usage: UsageDto
   context: { used: number; limit: number; systemTokens?: number; toolTokens?: number }
           // tokens of the last request / model window; the optional split is an estimate of the frozen prefix
@@ -151,7 +151,7 @@ interface MessageDto {
   createdAt: string
   model?: string          // display label of the model
   reasoning?: string
-  reasoningMode?: 'off' | 'low' | 'medium' | 'high'
+  reasoningMode?: 'off' | 'low' | 'medium' | 'high' | 'xhigh'
   attachments?: AttachmentDto[]
   toolCalls?: ToolCallDto[]
   permission?: {

@@ -665,7 +665,10 @@ finishes, the setting is turned off or the server stops.
   `reasoning.effort` (OpenRouter), `thinking` + `reasoning_effort` (DeepSeek,
   which also needs `reasoning_content` echoed back), `enable_thinking`
   (QwenCloud), thinking budgets (Anthropic) or
-  `chat_template_kwargs.enable_thinking` (local runtimes).
+  `chat_template_kwargs.enable_thinking` (local runtimes). `xhigh` is an
+  OpenAI-style effort level (GPT-5.1-Codex-Max and later); Anthropic has no such
+  preset, so it answers without a thinking block, and local runtimes only see
+  thinking on/off.
 - Media input: the `read` tool attaches image, audio and video files (type sniffed
   from magic bytes; 15 MB for images, 20 MB for audio/video) through the same
   `ToolResult.Images` path as screenshots. Images go to models not known to be

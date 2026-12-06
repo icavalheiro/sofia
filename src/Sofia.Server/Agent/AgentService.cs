@@ -46,7 +46,7 @@ public sealed class NotFoundException(string message) : Exception(message);
 public sealed class AgentService(RunServices services, CommandService commands, IHostApplicationLifetime lifetime, KeepAwakeService awake, ILogger<AgentService> log)
 {
     private static readonly HashSet<string> PermissionModes = ["read-only", "ask", "plan", "workspace", "full"];
-    private static readonly HashSet<string> ReasoningModes = ["off", "low", "medium", "high"];
+    private static readonly HashSet<string> ReasoningModes = ["off", "low", "medium", "high", "xhigh"];
 
     private readonly ConcurrentDictionary<string, SessionRun> _runs = new();
     private readonly ConcurrentDictionary<string, byte> _reviewing = new();

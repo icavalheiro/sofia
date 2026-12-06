@@ -722,7 +722,7 @@ export interface PermissionMode
   description: string;
 }
 
-export type ReasoningModeId = 'off' | 'low' | 'medium' | 'high';
+export type ReasoningModeId = 'off' | 'low' | 'medium' | 'high' | 'xhigh';
 export interface ReasoningMode
 {
   id: ReasoningModeId;
@@ -824,6 +824,7 @@ export const REASONING_MODES: ReasoningMode[] = [
   { id: 'low', label: 'Low', description: 'Brief internal reasoning.' },
   { id: 'medium', label: 'Medium', description: 'Balanced reasoning depth.' },
   { id: 'high', label: 'High', description: 'Extended reasoning for hard problems.' },
+  { id: 'xhigh', label: 'Extra high', description: 'Maximum reasoning effort, for models that offer it.' },
 ];
 
 /** Icons a workspace can be assigned (keys into SofiaIcon). */

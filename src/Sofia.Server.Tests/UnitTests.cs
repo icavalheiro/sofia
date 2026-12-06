@@ -163,6 +163,34 @@ public class ProviderBodyTests
     }
 
     [Fact]
+    public void XHighReachesEffortStyleProvidersAndSkipsTheAnthropicBudget()
+    {
+        var request = new ChatRequest
+        {
+            Model = "gpt-5.1-codex-max",
+            Reasoning = "xhigh",
+            ModelSupportsReasoning = true,
+            Messages = [ChatMessage.UserText("hi")],
+        };
+
+        var openai = new OpenAiChatClient(new HttpClient(), new ProviderConfig { Flavor = "openai" }).BuildBody(request);
+        Assert.Equal("xhigh", openai["reasoning_effort"]!.GetValue<string>());
+
+        var openrouter = new OpenAiChatClient(new HttpClient(), new ProviderConfig { Flavor = "openrouter" }).BuildBody(request);
+        Assert.Equal("xhigh", openrouter["reasoning"]!["effort"]!.GetValue<string>());
+
+        // Anthropic has no xhigh preset: the level runs without a thinking block (and without inflating max_tokens).
+        var anthropic = new AnthropicChatClient(new HttpClient(), new ProviderConfig()).BuildBody(request);
+        Assert.Null(anthropic["thinking"]);
+        Assert.Equal(8192, anthropic["max_tokens"]!.GetValue<int>());
+
+        // The neighbouring level still gets its budget, so the missing xhigh preset is a deliberate gap.
+        var high = new AnthropicChatClient(new HttpClient(), new ProviderConfig())
+            .BuildBody(new ChatRequest { Model = "claude-opus-4-5", Reasoning = "high", ModelSupportsReasoning = true, Messages = [ChatMessage.UserText("hi")] });
+        Assert.Equal(24576, high["thinking"]!["budget_tokens"]!.GetValue<int>());
+    }
+
+    [Fact]
     public void PreserveThinkingOverridesFlavorDefault()
     {
         ChatRequest Req() => new()

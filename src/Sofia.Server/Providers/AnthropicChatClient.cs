@@ -10,6 +10,8 @@ namespace Sofia.Server.Providers;
 /// <summary>Anthropic Messages API (streaming, tools, extended thinking).</summary>
 public sealed class AnthropicChatClient(HttpClient http, ProviderConfig provider) : IChatClient
 {
+    // Anthropic caps extended thinking well below OpenAI's effort levels and has no 'xhigh': that level gets no budget,
+    // so an Anthropic model answers without a thinking block instead of inventing a larger budget.
     private static readonly Dictionary<string, int> ThinkingBudget = new()
     {
         ["low"] = 2048,

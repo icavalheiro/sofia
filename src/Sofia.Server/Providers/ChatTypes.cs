@@ -9,7 +9,7 @@ public sealed class ChatRequest
     public string System { get; init; } = "";
     public List<ChatMessage> Messages { get; init; } = [];
     public List<ToolSpec> Tools { get; init; } = [];
-    /// <summary>'off' | 'low' | 'medium' | 'high'.</summary>
+    /// <summary>'off' | 'low' | 'medium' | 'high' | 'xhigh'.</summary>
     public string Reasoning { get; init; } = "medium";
     public int MaxTokens { get; init; } = 8192;
     public bool ModelSupportsReasoning { get; init; }

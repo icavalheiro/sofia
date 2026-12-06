@@ -506,7 +506,7 @@ public sealed class AcpAgent
         var reasoning = session.ReasoningMode ?? "medium";
         var availableModes = Modes.Select(m => new { id = m.Id, name = m.Name }).ToArray();
         var modelOptions = models.Select(m => new { id = m.Id, name = m.Name }).ToArray();
-        var reasoningOptions = new[] { "off", "low", "medium", "high" }.Select(x => new { id = x, name = x }).ToArray();
+        var reasoningOptions = new[] { "off", "low", "medium", "high", "xhigh" }.Select(x => new { id = x, name = x }).ToArray();
         return new
         {
             sessionId = session.Id,
