@@ -82,9 +82,12 @@ config, knowledge, memory, task lists, file snapshots and read records.
   contexts.
 - Schema creation is `EnsureCreated()` plus `EnsureColumns()`: there are still no
   EF migrations, but a column that a release added to the model is `ALTER TABLE
-  … ADD COLUMN`-ed onto an existing store at startup (nullable columns only, the
-  rest is logged and skipped), so a new property no longer means a new database.
-  A brand-new store is built from the model as before.
+  … ADD COLUMN`-ed onto an existing store at startup. A required column is added
+  as `NOT NULL DEFAULT`, the default being the property initializer of a fresh
+  entity, so rows written before the property existed read the same value a new
+  row would get (only a value that cannot be derived is logged and skipped), so
+  a new property no longer means a new database. A brand-new store is built from
+  the model as before.
 - `LiteDbMigration` converts a legacy LiteDB file once, on first start: it
   streams every collection into SQLite through a staging file, verifies the row
   counts, renames the old `sofia.db` to `sofia.db.migrated` and writes

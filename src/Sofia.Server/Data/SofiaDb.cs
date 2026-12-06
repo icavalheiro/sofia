@@ -1,6 +1,8 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Sofia.Server.Domain;
 using Sofia.Server.Infrastructure;
 
@@ -130,8 +132,10 @@ public sealed class SofiaDb : IDisposable
     /// <summary>
     /// Adds the columns the current model has but an existing store does not. <c>EnsureCreated</c> only builds a
     /// schema from scratch, so a release that introduces a property would otherwise break every query that selects it
-    /// ("no such column"). SQLite can only add a nullable column without a default, so a missing required column is
-    /// logged and left alone. Never throws: a store that cannot be altered still works for everything else.
+    /// ("no such column"). A required column gets a <c>NOT NULL DEFAULT</c> taken from the property initializer of a
+    /// fresh entity, so rows written before the property existed read back the same value a new row would get; when
+    /// no such value can be produced the column is logged and left alone. Never throws: a store that cannot be
+    /// altered still works for everything else.
     /// </summary>
     private void EnsureColumns(SofiaDbContext ctx)
     {
@@ -152,21 +156,28 @@ public sealed class SofiaDb : IDisposable
                 }
                 // An absent table means a brand-new store: EnsureCreated has just built it correctly.
                 if (existing.Count == 0) continue;
+                // Created at most once per table: only a required column needs the initializer values.
+                object? defaults = null;
                 foreach (var property in entity.GetProperties())
                 {
                     if (property.IsShadowProperty()) continue;
                     var column = property.GetColumnName();
                     if (column is null || existing.Contains(column)) continue;
-                    if (!property.IsNullable)
-                    {
-                        _log?.LogWarning("Column {Table}.{Column} is missing and required; it cannot be added automatically", table, column);
-                        continue;
-                    }
                     var type = property.GetColumnType();
                     if (string.IsNullOrEmpty(type)) type = property.ClrType == typeof(bool) || property.ClrType == typeof(int) || property.ClrType == typeof(long) ? "INTEGER"
                         : property.ClrType == typeof(double) || property.ClrType == typeof(float) ? "REAL" : "TEXT";
                     // Table and column names come from the EF model, never from a request; the quotes are stripped anyway.
                     var sql = "ALTER TABLE \"" + table.Replace("\"", "") + "\" ADD COLUMN \"" + column.Replace("\"", "") + "\" " + type;
+                    if (!property.IsNullable)
+                    {
+                        defaults ??= NewEntity(entity.ClrType);
+                        if (DefaultLiteral(property, defaults) is not { } literal)
+                        {
+                            _log?.LogWarning("Column {Table}.{Column} is missing and required; it cannot be added automatically", table, column);
+                            continue;
+                        }
+                        sql += " NOT NULL DEFAULT " + literal;
+                    }
                     ctx.Database.ExecuteSqlRaw(sql);
                     _log?.LogInformation("Added missing column {Table}.{Column}", table, column);
                 }
@@ -177,6 +188,37 @@ public sealed class SofiaDb : IDisposable
             _log?.LogWarning(ex, "Could not add missing columns to the store; the app continues with the existing schema");
         }
     }
+
+    /// <summary>A fresh entity, the source of the initializers a required column is backfilled with.</summary>
+    private static object? NewEntity(Type entityType)
+    {
+        try { return Activator.CreateInstance(entityType); }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>The property's value on <paramref name="instance"/> as a SQL literal, or null when it is unknown.</summary>
+    private static string? DefaultLiteral(IProperty property, object? instance)
+    {
+        if (instance is null || property.PropertyInfo is not { } info) return null;
+        var value = info.GetValue(instance);
+        if (property.GetValueConverter() is { } converter) value = converter.ConvertToProvider(value);
+        return SqlLiteral(value);
+    }
+
+    /// <summary>SQLite literal for the value types the model stores; null when the value cannot be expressed.</summary>
+    private static string? SqlLiteral(object? value) => value switch
+    {
+        null => null,
+        bool flag => flag ? "1" : "0",
+        string text => "'" + text.Replace("'", "''") + "'",
+        byte[] bytes => "X'" + Convert.ToHexString(bytes) + "'",
+        DateTime time => "'" + time.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) + "'",
+        DateTimeOffset time => "'" + time.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture) + "'",
+        Guid id => "'" + id.ToString() + "'",
+        Enum number => Convert.ToInt64(number, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
+        IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+        _ => null,
+    };
 
     public void SaveConfig(ServerConfig config) => Config.Upsert(config);
 
