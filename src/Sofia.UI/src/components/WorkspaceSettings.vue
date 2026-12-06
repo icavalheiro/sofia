@@ -13,7 +13,7 @@ import WorktreeSection from '@/components/WorktreeSection.vue'
 
 const props = defineProps<{ workspace: Workspace }>()
 
-const { models, setWorkspaceIcon, setWorkspaceModel, setWorkspaceName, removeWorkspace } = useHarness()
+const { models, setWorkspaceIcon, setWorkspaceModel, setWorkspaceName, removeWorkspace, isDeletingWorkspace } = useHarness()
 const { playSound } = useSound()
 const { t } = useI18n()
 
@@ -187,9 +187,11 @@ onBeforeUnmount(() => {
 
         <div v-if="workspace.kind !== 'chat' && workspace.path" class="gear-divider" />
 
-        <button class="remove-row" type="button" @click="remove">
+        <button class="remove-row" type="button" :disabled="isDeletingWorkspace(workspace.id)" @click="remove">
           <SofiaIcon name="trash" :size="'0.9rem'" />
-          {{ workspace.kind === 'chat' ? t('gear.removeGroup') : t('gear.removeWorkspace') }}
+          {{ isDeletingWorkspace(workspace.id)
+            ? t('workspace.deleting')
+            : workspace.kind === 'chat' ? t('gear.removeGroup') : t('gear.removeWorkspace') }}
         </button>
       </div>
     </Teleport>

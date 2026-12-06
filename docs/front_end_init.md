@@ -126,6 +126,19 @@ is what keeps the repeat seamless â€” never move a motif across an edge.
 Font: system stack. Monospace for code/branch names via
 `var(--font-family-monospace)`.
 
+## Deleting rows
+
+A DELETE is not optimistic any more in the sidebar: the row stays, dimmed
+(`conv-row--deleting` / `ws-row--deleting`), with a spinner and a "Deleting…"
+label until the server answers, then leaves. `useHarness().deleteConversations(ids)`
+queues the whole batch at once (sequential requests, SQLite serializes writes
+anyway), exposes `isDeletingConversation(id)` / `isDeletingWorkspace(id)` and
+`state.deletionProgress` for the "Deleting n of N…" line, and moves the
+selection away from a deleted conversation immediately. Rows in that state
+ignore clicks, drag and their hover actions; the store also keeps the events of
+a pending session from resurrecting it and skips pending rows when it picks the
+next conversation.
+
 ## Sound effects
 
 All sounds are **synthesised** via Web Audio API — no external audio files.

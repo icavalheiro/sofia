@@ -29,7 +29,9 @@ const {
   reorderConversations,
   reorderWorkspaces,
   restoreConversation,
-  deleteConversation,
+  deleteConversations,
+  isDeletingConversation,
+  isDeletingWorkspace,
   openSessionAt,
 } = useHarness()
 
@@ -258,8 +260,8 @@ function closeDelete(): void {
 }
 
 /**
- * Confirming closes the modal and drops the rows at once: the tree never waits for
- * the server (which shrinks the database on its own time) and the UI stays usable.
+ * Confirming closes the modal and hands the batch to the store: every row is marked as deleting at once and leaves
+ * as its own request returns, so the tree reads as work in progress instead of a frozen list.
  */
 function confirmDelete(): void {
   const target = pendingDelete.value
@@ -268,9 +270,9 @@ function confirmDelete(): void {
   playSound('select')
   deleteError.value = ''
   const rows = target.all ?? (target.conv ? [target.conv] : [])
+  if (!rows.length) return
   void (async () => {
-    let err = ''
-    for (const c of rows) err = (await deleteConversation(c.id)) || err
+    const err = await deleteConversations(rows.map((c) => c.id))
     if (!err) return
     deleteError.value = err
     window.setTimeout(() => {
@@ -353,6 +355,7 @@ function endDrag(): void {
 
 function canDropConversation(ws: Ws, target: Conv): boolean {
   if (dragging.value?.kind !== 'conversation' || dragging.value.id === target.id) return false
+  if (isDeletingConversation(target.id) || isDeletingConversation(dragging.value.id)) return false
   const dragged = visibleConvs(ws).find((c) => c.id === dragging.value?.id)
   return !!dragged && !!dragged.pinned === !!target.pinned
 }
@@ -373,6 +376,7 @@ function onConversationDrop(ws: Ws, c: Conv, event: DragEvent): void {
 /** A workspace only moves inside its own section (folders with folders, chat groups with chat groups). */
 function canDropWorkspace(target: Ws): boolean {
   if (dragging.value?.kind !== 'workspace' || dragging.value.id === target.id) return false
+  if (isDeletingWorkspace(target.id) || isDeletingWorkspace(dragging.value.id)) return false
   const dragged = state.workspaces.find((w) => w.id === dragging.value?.id)
   return !!dragged && dragged.kind === target.kind
 }
@@ -400,6 +404,7 @@ const editingId = ref<string | null>(null)
 const editText = ref('')
 
 function onConvClick(ws: Ws, c: Conv): void {
+  if (isDeletingConversation(c.id) || isDeletingWorkspace(c.workspaceId)) return
   if (editingId.value === c.id) return
   if (c.id === state.activeConversationId) {
     // Entering the inline-rename mode is still a user gesture: give it the
@@ -426,7 +431,21 @@ function commitRename(c: Conv): void {
 /** Opens a row. Enter on one of the row's own buttons must not also select it. */
 function openRow(ws: Ws, c: Conv, event?: KeyboardEvent): void {
   if (event && event.target !== event.currentTarget) return
+  if (isDeletingConversation(c.id) || isDeletingWorkspace(c.workspaceId)) return
   void selectConversation(ws.id, c.id)
+}
+
+/** Opens an archived row unless it is on its way out. */
+function openConv(ws: Ws, c: Conv): void {
+  if (isDeletingConversation(c.id) || isDeletingWorkspace(c.workspaceId)) return
+  void selectConversation(ws.id, c.id)
+}
+
+/** Toggles a folder workspace (or chat group) unless its row is being deleted. */
+function onWorkspaceClick(ws: Ws): void {
+  if (isDeletingWorkspace(ws.id)) return
+  playSound('click')
+  toggleWorkspace(ws.id)
 }
 
 /** Conversations flattened depth-first: subagent sessions nest under their
@@ -654,6 +673,17 @@ useShortcut('session.next', () => stepSession(1))
     <p v-if="addError" class="add-error">{{ addError }}</p>
     <p v-if="deleteError" class="add-error" role="status">{{ deleteError }}</p>
 
+    <!-- Long batches: the rows show their own state, this line says how far the queue is. -->
+    <p
+      v-if="state.deletionProgress && state.deletionProgress.total > 1"
+      class="delete-progress"
+      role="status"
+      aria-live="polite"
+    >
+      <SofiaIcon name="loader" spin :size="'0.75rem'" />
+      <span>{{ t('nav.deletingProgress', { done: state.deletionProgress.done, total: state.deletionProgress.total }) }}</span>
+    </p>
+
     <div class="workspaces">
       <template v-for="section in sections" :key="section.key">
         <div class="section-label" :class="{ 'section-label--split': section.key === 'chats' }">
@@ -676,15 +706,17 @@ useShortcut('session.next', () => stepSession(1))
             :class="{
               'ws-row--active': ws.id === activeWorkspace?.id,
               'ws-row--working': wsStatus(ws) === 'working' && !ws.expanded,
+              'ws-row--deleting': isDeletingWorkspace(ws.id),
               'ws-row--dragging': dragging?.kind === 'workspace' && dragging.id === ws.id,
               'row--drop-before': dropSide('workspace', ws.id) === 'before',
               'row--drop-after': dropSide('workspace', ws.id) === 'after',
             }"
-            :draggable="true"
+            :draggable="!isDeletingWorkspace(ws.id)"
+            :aria-busy="isDeletingWorkspace(ws.id) || undefined"
             role="button"
             tabindex="0"
-            @click="playSound('click'); toggleWorkspace(ws.id)"
-            @keydown.enter="toggleWorkspace(ws.id)"
+            @click="onWorkspaceClick(ws)"
+            @keydown.enter="onWorkspaceClick(ws)"
             @dragstart="onDragStart('workspace', ws.id, $event)"
             @dragover="onDragOver('workspace', ws.id, canDropWorkspace(ws), $event)"
             @dragleave="onDragLeave('workspace', ws.id, $event)"
@@ -695,7 +727,14 @@ useShortcut('session.next', () => stepSession(1))
             <!-- The workspace's state replaces the folder icon; hovering shows the row actions instead. -->
             <span class="ws-slot">
               <span
-                v-if="wsStatus(ws) !== 'idle'"
+                v-if="isDeletingWorkspace(ws.id)"
+                class="ws-status ws-status--deleting"
+                :title="t('workspace.deleting')"
+              >
+                <SofiaIcon name="loader" spin :size="'0.8rem'" />
+              </span>
+              <span
+                v-else-if="wsStatus(ws) !== 'idle'"
                 class="ws-status"
                 :class="`ws-status--${wsStatus(ws)}`"
                 :title="statusTitle(wsStatus(ws))"
@@ -706,6 +745,7 @@ useShortcut('session.next', () => stepSession(1))
               <SofiaIcon v-else class="ws-icon" :name="ws.icon ?? 'folder'" />
             </span>
             <span class="ws-name sofia-truncate">{{ ws.name }}</span>
+            <span v-if="isDeletingWorkspace(ws.id)" class="ws-deleting">{{ t('workspace.deleting') }}</span>
             <span class="ws-trail">
               <span class="ws-count">{{ visibleConvs(ws).length }}</span>
               <span class="ws-actions">
@@ -735,12 +775,15 @@ useShortcut('session.next', () => stepSession(1))
                 'conv-row--active': c.id === state.activeConversationId,
                 'conv-row--working': convStatus(c) === 'working',
                 'conv-row--sub': depth > 0,
+                'conv-row--deleting': isDeletingConversation(c.id),
+                'conv-row--inert': isDeletingWorkspace(ws.id),
                 'conv-row--dragging': dragging?.kind === 'conversation' && dragging.id === c.id,
                 'row--drop-before': dropSide('conversation', c.id) === 'before',
                 'row--drop-after': dropSide('conversation', c.id) === 'after',
               }"
               :style="depth > 0 ? { marginLeft: `${depth * 0.875}rem`, width: `calc(100% - ${depth * 0.875}rem)` } : undefined"
-              :draggable="depth === 0"
+              :draggable="depth === 0 && !isDeletingConversation(c.id)"
+              :aria-busy="isDeletingConversation(c.id) || undefined"
               role="button"
               tabindex="0"
               @click="onConvClick(ws, c)"
@@ -754,7 +797,14 @@ useShortcut('session.next', () => stepSession(1))
               <!-- The conversation's state replaces the chat icon; hovering shows the row actions instead. -->
               <span class="conv-slot">
                 <span
-                  v-if="convStatus(c) !== 'idle'"
+                  v-if="isDeletingConversation(c.id)"
+                  class="conv-status conv-status--deleting"
+                  :title="t('conv.deleting')"
+                >
+                  <SofiaIcon name="loader" spin :size="'0.75rem'" />
+                </span>
+                <span
+                  v-else-if="convStatus(c) !== 'idle'"
                   class="conv-status"
                   :class="`conv-status--${convStatus(c)}`"
                   :title="statusTitle(convStatus(c))"
@@ -776,6 +826,7 @@ useShortcut('session.next', () => stepSession(1))
                 @blur="commitRename(c)"
               />
               <span v-else class="conv-title sofia-truncate">{{ c.title }}</span>
+              <span v-if="isDeletingConversation(c.id)" class="conv-deleting">{{ t('conv.deleting') }}</span>
               <span class="conv-trail">
                 <SofiaIcon v-if="c.pinned" class="conv-pin" name="pin" :size="'0.75rem'" />
                 <span class="conv-actions">
@@ -837,6 +888,7 @@ useShortcut('session.next', () => stepSession(1))
                       type="button"
                       :aria-label="t('conv.deleteAll')"
                       :title="t('conv.deleteAll')"
+                      :disabled="!!state.deletionProgress"
                       @click.stop="askDeleteAllArchived(ws)"
                     >
                       <SofiaIcon name="trash" :size="'0.8rem'" />
@@ -850,13 +902,25 @@ useShortcut('session.next', () => stepSession(1))
                   v-for="c in archivedConvs(ws)"
                   :key="`arch-${c.id}`"
                   class="conv-row conv-row--archived"
+                  :class="{ 'conv-row--deleting': isDeletingConversation(c.id), 'conv-row--inert': isDeletingWorkspace(ws.id) }"
+                  :aria-busy="isDeletingConversation(c.id) || undefined"
                   role="button"
                   tabindex="0"
-                  @click="selectConversation(ws.id, c.id)"
+                  @click="openConv(ws, c)"
                   @keydown.enter="openRow(ws, c, $event)"
                 >
-                  <SofiaIcon class="conv-icon" name="chat" :size="'0.875rem'" />
+                  <span class="conv-slot">
+                    <span
+                      v-if="isDeletingConversation(c.id)"
+                      class="conv-status conv-status--deleting"
+                      :title="t('conv.deleting')"
+                    >
+                      <SofiaIcon name="loader" spin :size="'0.75rem'" />
+                    </span>
+                    <SofiaIcon v-else class="conv-icon" name="chat" :size="'0.875rem'" />
+                  </span>
                   <span class="conv-title sofia-truncate">{{ c.title }}</span>
+                  <span v-if="isDeletingConversation(c.id)" class="conv-deleting">{{ t('conv.deleting') }}</span>
                   <span class="conv-trail">
                     <span class="conv-actions">
                       <button
@@ -1783,5 +1847,64 @@ useShortcut('session.next', () => stepSession(1))
 .conv-del-btn:disabled {
   cursor: wait;
   opacity: 0.6;
+}
+
+/* --- rows waiting for their DELETE to return ------------------------------ */
+/* The row stays in the tree, dimmed, with a spinner and a "Deleting…" label:
+   a batch of deletions then reads as work in progress instead of a frozen list. */
+.ws-row--deleting,
+.conv-row--deleting,
+.conv-row--archived.conv-row--deleting {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ws-status--deleting,
+.conv-status--deleting {
+  background: var(--sofia-err-soft);
+  color: var(--sofia-err);
+}
+
+.conv-deleting,
+.ws-deleting {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 550;
+  color: var(--sofia-err);
+  white-space: nowrap;
+}
+
+/* The label takes the right edge, so the hover trail must not sit on top of it. */
+.ws-row--deleting .ws-trail,
+.conv-row--deleting .conv-trail {
+  display: none;
+}
+
+/* Rows of a workspace that is being removed: their parent is going away, so they neither select nor act. */
+.conv-row--inert {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.conv-row--inert .conv-trail {
+  display: none;
+}
+
+/* Status line above the tree while a batch of rows is being deleted. */
+.delete-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0 0.9rem 0.6rem;
+  font-size: 0.75rem;
+  color: var(--sofia-text-muted);
+}
+
+.conv-action:disabled {
+  cursor: default;
+  opacity: 0.4;
 }
 </style>

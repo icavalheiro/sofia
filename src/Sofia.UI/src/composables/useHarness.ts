@@ -70,6 +70,8 @@ interface HarnessState
   loading: boolean;
   /** Last store-level failure (workspace list, mutations). */
   error: string | null;
+  /** Running delete batch: how many of the queued rows are done (`null` = nothing in flight). */
+  deletionProgress: { done: number; total: number; } | null;
 }
 
 /** The message the chat view should scroll to and flash once its transcript is rendered (search jump). */
@@ -382,6 +384,7 @@ const state = reactive<HarnessState>( {
   replyingConversationId: null,
   loading: false,
   error: null,
+  deletionProgress: null,
 } );
 
 watch(
@@ -505,9 +508,10 @@ function findConversation ( id: string | undefined ): Conversation | undefined
   return undefined;
 }
 
+/** First conversation a workspace can select: not a subagent, not archived, not being deleted. */
 function firstVisible ( ws: Workspace ): Conversation | undefined
 {
-  return ws.conversations.find( ( c ) => !c.parentId && !c.archived );
+  return ws.conversations.find( ( c ) => !c.parentId && !c.archived && !pendingDeletion.has( c.id ) );
 }
 
 function activeConv (): Conversation | undefined
@@ -930,8 +934,26 @@ if ( typeof window !== 'undefined' )
 
 // --- live events --------------------------------------------------------------
 
-/** Conversations whose DELETE is still in flight: their events must not bring the row back. */
-const pendingDeletion = new Set<string>();
+/**
+ * Conversations whose DELETE is still in flight. Reactive: the sidebar dims the row and swaps its icon for a
+ * spinner while the id is in here, and the session events must not bring the row back.
+ */
+const pendingDeletion = reactive( new Set<string>() );
+
+/** Workspaces whose DELETE is still in flight (same row treatment as the conversations). */
+const pendingWorkspaceDeletion = reactive( new Set<string>() );
+
+/** True while the row of `id` waits for its DELETE to return. */
+function isDeletingConversation ( id: string ): boolean
+{
+  return pendingDeletion.has( id );
+}
+
+/** True while the workspace row waits for its DELETE to return. */
+function isDeletingWorkspace ( id: string ): boolean
+{
+  return pendingWorkspaceDeletion.has( id );
+}
 
 function removeConversation ( id: string ): void
 {
@@ -1414,8 +1436,11 @@ export function useHarness ()
     );
   }
 
+  /** Removes a workspace and everything in it; its row stays, marked as deleting, until the server confirms. */
   async function removeWorkspace ( workspaceId: string ): Promise<void>
   {
+    if ( pendingWorkspaceDeletion.has( workspaceId ) ) return;
+    pendingWorkspaceDeletion.add( workspaceId );
     try
     {
       await api( 'DELETE', `/api/workspaces/${ workspaceId }` );
@@ -1423,6 +1448,9 @@ export function useHarness ()
     {
       state.error = errorText( e );
       return;
+    } finally
+    {
+      pendingWorkspaceDeletion.delete( workspaceId );
     }
     const index = state.workspaces.findIndex( ( w ) => w.id === workspaceId );
     if ( index !== -1 ) state.workspaces.splice( index, 1 );
@@ -1549,28 +1577,62 @@ export function useHarness ()
   }
 
   /**
-   * Removes a conversation for good (messages, snapshots and children too).
-   * The row leaves the sidebar first: deleting must never make the UI wait for the
-   * server, which shrinks the database file on its own time.
+   * Removes conversations for good (messages, snapshots and children too). Every row of the batch is marked as
+   * deleting at once — the sidebar dims it and shows a spinner, so a long batch reads as work in progress instead of
+   * a frozen tree — and leaves as soon as its own DELETE returns. The requests stay sequential: SQLite serializes the
+   * writes anyway. Returns the first error, or null.
    */
-  async function deleteConversation ( conversationId: string ): Promise<string | null>
+  async function deleteConversations ( ids: string[] ): Promise<string | null>
   {
-    pendingDeletion.add( conversationId );
-    removeConversation( conversationId );
+    const queue: string[] = [];
+    for ( const id of ids )
+    {
+      if ( !id || queue.includes( id ) || pendingDeletion.has( id ) ) continue;
+      queue.push( id );
+    }
+    if ( !queue.length ) return null;
+
+    for ( const id of queue ) pendingDeletion.add( id );
+    // The open chat cannot stay open while its row is being removed: move away now. Not awaited — the requests
+    // must not wait for the next transcript; the selection chain skips rows that are on their way out.
+    if ( queue.includes( state.activeConversationId ) )
+    {
+      state.activeConversationId = '';
+      void ensureSelection();
+    }
+
+    state.deletionProgress = { done: 1, total: queue.length };
+    let firstError: string | null = null;
     try
     {
-      await api( 'DELETE', `/api/sessions/${ conversationId }` );
-      return null;
-    } catch ( e )
-    {
-      state.error = errorText( e );
-      // The server still has it: take the tree back from it instead of keeping a lie on screen.
-      void loadWorkspaces();
-      return state.error;
+      for ( const id of queue )
+      {
+        try
+        {
+          await api( 'DELETE', `/api/sessions/${ id }` );
+          removeConversation( id );
+        } catch ( e )
+        {
+          const message = errorText( e );
+          state.error = message;
+          firstError ??= message;
+          // The server still has it: drop the mark so the row reads as normal again.
+          pendingDeletion.delete( id );
+        } finally
+        {
+          // The counter names the request that is in flight, so a batch never reads "Deleting 0 of 6…".
+          const progress: { done: number; total: number; } | null = state.deletionProgress;
+          if ( progress ) state.deletionProgress = { ...progress, done: Math.min( progress.total, progress.done + 1 ) };
+        }
+      }
     } finally
     {
-      pendingDeletion.delete( conversationId );
+      for ( const id of queue ) pendingDeletion.delete( id );
+      state.deletionProgress = null;
     }
+    // A failed request may have left the tree ahead of the server (children, snapshots): take it back from it.
+    if ( firstError ) await loadWorkspaces();
+    return firstError;
   }
 
   /** Selects the first conversation of a workspace, creating one if needed. */
@@ -2057,7 +2119,9 @@ export function useHarness ()
     reorderConversations,
     reorderWorkspaces,
     restoreConversation,
-    deleteConversation,
+    deleteConversations,
+    isDeletingConversation,
+    isDeletingWorkspace,
     toggleWorkspace,
     setWorkspaceIcon,
     setWorkspaceModel,
