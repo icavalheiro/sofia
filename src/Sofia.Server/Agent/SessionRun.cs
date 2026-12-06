@@ -97,6 +97,8 @@ public sealed class SessionRun : IToolHost
     private Message? _current;
     private bool _askedAboutUnfinished;
     private DateTime _lastProgressPublish = DateTime.MinValue;
+    /// <summary>Repetition detector of the current turn; recreated (and cleared) at every turn start.</summary>
+    private LoopGuard? _guard;
 
     public SessionRun(RunServices services, AgentService agents, Session session, Workspace workspace, SessionRun? root, CancellationToken parent)
     {
@@ -233,6 +235,7 @@ public sealed class SessionRun : IToolHost
                     _turnPrompt = null;
                     _vision = null;
                     _askedAboutUnfinished = false;
+                    _guard = null;
                     if (next.Kind == "continue")
                     {
                         // Regenerate from the current history without adding a new user turn (retry of an LLM message).
@@ -369,6 +372,8 @@ public sealed class SessionRun : IToolHost
 
     private void AddUserMessage(PendingPrompt prompt, bool steered = false, List<string>? contextNotes = null)
     {
+        // New input ends any repetition: the detector is judged on what comes next, not on the interrupted steps.
+        _guard?.Reset();
         _s.Store.AddMessage(Session, new Message
         {
             Id = prompt.MessageId,
@@ -470,6 +475,10 @@ public sealed class SessionRun : IToolHost
 
     private string ModelLabel() => _s.Providers.Resolve(Session.ModelId)?.Model.Label ?? Session.ModelId;
 
+    /// <summary>The turn's loop detector, created from the current settings on first use.</summary>
+    private LoopGuard Guard(ServerConfig config) =>
+        _guard ??= new LoopGuard(config.LoopToolRepeats, config.LoopReasoningRepeats, config.LoopGuard);
+
     private async Task RunTurnAsync(CancellationToken ct)
     {
         // The request prefix (system prompt + tool schemas) is frozen for the whole CONVERSATION, not just the turn: it is
@@ -554,9 +563,10 @@ public sealed class SessionRun : IToolHost
 
             List<ToolCall> calls = [];
             string finish = "stop";
+            LoopSignal? loop = null;
             try
             {
-                (calls, finish) = await StreamStepAsync(provider, model, request, assistant, tools, estimatedInput, ct);
+                (calls, finish, loop) = await StreamStepAsync(provider, model, request, assistant, tools, estimatedInput, ct);
             }
             catch (Exception ex) when (RetryPolicy.IsRequestTooLarge(ex))
             {
@@ -590,6 +600,26 @@ public sealed class SessionRun : IToolHost
                 _s.Log.LogWarning("Provider rejected image input ({Reason}); retrying with fallback image descriptions.", Text.FirstLine(ex.Message, 200));
                 continue;
             }
+
+            // The reply was cut off mid-stream because it kept repeating itself: nothing ran, so either nudge the model
+            // into a new (different) step or end the turn where the user said so.
+            if (loop is not null)
+            {
+                if (await AskLoopGuardAsync(loop, ct))
+                {
+                    _s.Store.AddMessage(Session, new Message
+                    {
+                        Role = "user",
+                        Text = "The loop guard cut off your previous reply because it kept repeating the same text. Continue from where you are, without repeating yourself.",
+                    });
+                    _guard?.Reset();
+                    continue;
+                }
+                lock (assistant) assistant.Error = "Stopped: the reply kept repeating itself (loop guard).";
+                _s.Store.UpdateMessage(Session, assistant);
+                return;
+            }
+
             if (calls.Count == 0)
             {
                 if (finish == "length")
@@ -619,10 +649,34 @@ public sealed class SessionRun : IToolHost
                 return;
             }
 
+            // Repetition guard: the same step again after several identical ones without a file change. Asking before
+            // running it keeps the loop from costing one more turn of tokens, and the user decides what happens next.
+            var guard = Guard(config);
+            if (guard.Check(calls) is { } repeat)
+            {
+                if (!await AskLoopGuardAsync(repeat, ct))
+                {
+                    foreach (var skipped in calls)
+                        Complete(assistant, skipped, ToolResult.Fail("Skipped: the loop guard stopped the run."), TimeSpan.Zero);
+                    lock (assistant) assistant.Error = "Stopped: the model was repeating the same steps (loop guard).";
+                    _s.Store.UpdateMessage(Session, assistant);
+                    return;
+                }
+                guard.Acknowledge(repeat);
+            }
+
             await ExecuteToolsAsync(assistant, calls, tools, ct);
+            guard.Record(calls, Changed(calls, tools));
             InjectSteering();
         }
     }
+
+    /// <summary>
+    /// True when the step changed files: only write-kind calls count, so repeating a command (or a read) never looks
+    /// like progress, while a normal edit→run→edit cycle always resets the detector.
+    /// </summary>
+    private static bool Changed(List<ToolCall> calls, List<ITool> tools) =>
+        calls.Any(c => c.Status == "success" && tools.Any(t => t.Name == c.Name && t.Kind == ToolKind.Write));
 
     private (string System, List<ITool> Tools, List<string>? Delta, string Agent)? _turnPrompt;
     private Dictionary<string, string>? _pendingFacts;
@@ -746,7 +800,7 @@ public sealed class SessionRun : IToolHost
     /// <see cref="RetryPolicy"/> for what counts as transient. A retry restarts the step from scratch — keeping what the
     /// failed attempt streamed would splice two generations of the same answer together.
     /// </summary>
-    private async Task<(List<ToolCall> Calls, string Finish)> StreamStepAsync(ProviderConfig provider, ModelInfo model, ChatRequest request,
+    private async Task<(List<ToolCall> Calls, string Finish, LoopSignal? Loop)> StreamStepAsync(ProviderConfig provider, ModelInfo model, ChatRequest request,
         Message assistant, List<ITool> tools, int estimatedInput, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
@@ -754,10 +808,13 @@ public sealed class SessionRun : IToolHost
             var lastAttempt = attempt >= RetryPolicy.MaxAttempts;
             try
             {
-                var (calls, finish, produced) = await StreamOnceAsync(provider, model, request, assistant, tools, estimatedInput, ct);
+                var (calls, finish, produced, loop) = await StreamOnceAsync(provider, model, request, assistant, tools, estimatedInput, ct);
+                // A stream the loop guard cut off is a finished (if failed) answer, not a transport hiccup: retrying it
+                // would only pay for the same repetition again.
+                if (loop is not null) return (calls, finish, loop);
                 // A stream that closed without producing anything is the same failure as a dropped connection: runtimes
                 // answer 200 and hang up. The step body already wrote "empty response" on the card; repeat it first.
-                if (produced || lastAttempt) return (calls, finish);
+                if (produced || lastAttempt) return (calls, finish, null);
                 await RetryStepAsync(assistant, "The model returned an empty response.", attempt, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && RetryPolicy.IsTransient(ex))
@@ -806,7 +863,7 @@ public sealed class SessionRun : IToolHost
         _s.Store.UpdateMessage(Session, assistant);
     }
 
-    private async Task<(List<ToolCall> Calls, string Finish, bool Produced)> StreamOnceAsync(ProviderConfig provider, ModelInfo model, ChatRequest request,
+    private async Task<(List<ToolCall> Calls, string Finish, bool Produced, LoopSignal? Loop)> StreamOnceAsync(ProviderConfig provider, ModelInfo model, ChatRequest request,
         Message assistant, List<ITool> tools, int estimatedInput, CancellationToken ct)
     {
         using var slot = await AcquireModelAsync(model, ct);
@@ -819,6 +876,21 @@ public sealed class SessionRun : IToolHost
         double? reportedTps = null;
         var finish = "stop";
         var lastPublish = DateTime.MinValue;
+        var guard = Guard(_s.Db.GetConfig());
+        var loop = (LoopSignal?)null;
+        var checkedReasoning = 0;
+        var checkedText = 0;
+
+        // Repetition inside this reply: the tail is inspected every ~150 new characters, which is cheap enough to run
+        // while streaming and early enough to stop a runaway reasoning block after a handful of repeats.
+        LoopSignal? Repeat(string? buffer, ref int checkedLength)
+        {
+            if (!guard.Enabled || string.IsNullOrEmpty(buffer) || buffer.Length - checkedLength < 150) return null;
+            checkedLength = buffer.Length;
+            return LoopGuard.RepeatedTail(buffer, guard.StreamRepeats, out var count) is { } fragment
+                ? new LoopSignal(LoopKind.Stream, "", fragment, count)
+                : null;
+        }
 
         double LiveTps()
         {
@@ -832,17 +904,33 @@ public sealed class SessionRun : IToolHost
             switch (ev)
             {
                 case TextDelta t when t.Text.Length > 0:
-                    firstToken ??= stepClock.Elapsed;
-                    approxOut += Text.EstimateTokens(t.Text);
-                    lock (assistant) assistant.Text += t.Text;
-                    _s.Store.Delta(Session, assistant, "text", t.Text);
-                    break;
+                    {
+                        firstToken ??= stepClock.Elapsed;
+                        approxOut += Text.EstimateTokens(t.Text);
+                        string text;
+                        lock (assistant)
+                        {
+                            assistant.Text += t.Text;
+                            text = assistant.Text;
+                        }
+                        _s.Store.Delta(Session, assistant, "text", t.Text);
+                        loop ??= Repeat(text, ref checkedText);
+                        break;
+                    }
                 case ReasoningDelta r when r.Text.Length > 0:
-                    firstToken ??= stepClock.Elapsed;
-                    approxOut += Text.EstimateTokens(r.Text);
-                    lock (assistant) assistant.Reasoning = (assistant.Reasoning ?? "") + r.Text;
-                    _s.Store.Delta(Session, assistant, "reasoning", r.Text);
-                    break;
+                    {
+                        firstToken ??= stepClock.Elapsed;
+                        approxOut += Text.EstimateTokens(r.Text);
+                        string reasoning;
+                        lock (assistant)
+                        {
+                            assistant.Reasoning = (assistant.Reasoning ?? "") + r.Text;
+                            reasoning = assistant.Reasoning;
+                        }
+                        _s.Store.Delta(Session, assistant, "reasoning", r.Text);
+                        loop ??= Repeat(reasoning, ref checkedReasoning);
+                        break;
+                    }
                 case ReasoningSignature sig:
                     lock (assistant) assistant.ReasoningSignature = (assistant.ReasoningSignature ?? "") + sig.Signature;
                     break;
@@ -870,6 +958,14 @@ public sealed class SessionRun : IToolHost
                     finish = f.Reason;
                     break;
             }
+            if (loop is not null)
+            {
+                // Stop reading (the provider stream is disposed as the iterator unwinds): the rest of the answer is a
+                // repetition nobody wants to pay for.
+                _s.Log.LogWarning("Loop guard cut off step of session {Session}: \"{Fragment}\" repeated {Count} times.",
+                    Session.Id, loop.Summary, loop.Repeats);
+                break;
+            }
             if (DateTime.UtcNow - lastPublish > TimeSpan.FromMilliseconds(250))
             {
                 lastPublish = DateTime.UtcNow;
@@ -882,6 +978,14 @@ public sealed class SessionRun : IToolHost
         var produced = false;
         lock (assistant)
         {
+            if (loop is not null)
+            {
+                // The cut-off reply keeps its text/reasoning, but its half-streamed calls never ran: dropping them keeps
+                // the replayed history valid (a tool call without a result would break the next request).
+                assistant.ToolCalls = null;
+                assistant.Error = "Stopped: the reply kept repeating itself (loop guard).";
+                builders.Clear();
+            }
             foreach (var (call, args) in builders.Values)
             {
                 call.Arguments = args.ToString();
@@ -908,7 +1012,7 @@ public sealed class SessionRun : IToolHost
             usage.Cost = model.Cost(usage);
             assistant.Usage = usage;
             assistant.DurationMs = (long)stepClock.Elapsed.TotalMilliseconds;
-            produced = !string.IsNullOrWhiteSpace(assistant.Text) || !string.IsNullOrWhiteSpace(assistant.Reasoning) || calls.Count > 0;
+            produced = loop is not null || !string.IsNullOrWhiteSpace(assistant.Text) || !string.IsNullOrWhiteSpace(assistant.Reasoning) || calls.Count > 0;
             if (!produced) assistant.Error = "The model returned an empty response.";
             // Any attempt that ran to the end closes the retry cycle: `StreamStepAsync` re-sets the notice when this
             // emptiness is worth repeating, so a card never keeps a stale "retrying" line.
@@ -922,7 +1026,7 @@ public sealed class SessionRun : IToolHost
         _s.Store.UpdateMessage(Session, assistant);
         _s.Store.SaveSession(Session);
         PublishMetrics(tps);
-        return (calls, finish, produced);
+        return (calls, finish, produced, loop);
     }
 
     private double _lastTps;
@@ -1554,6 +1658,67 @@ public sealed class SessionRun : IToolHost
             any |= Answer(formId, Enumerable.Repeat<string?>(text, count).ToList());
         }
         return any;
+    }
+
+    // --- loop guard ---------------------------------------------------------------
+
+    /// <summary>
+    /// Stops the loop and asks the user whether to continue after the repetition guard tripped. The card is created in
+    /// the ROOT conversation (a subagent has no chat of its own, and the user is looking at the parent) and is answered
+    /// through the standard question endpoint/path, so sound, notification and composer-answer work unchanged.
+    /// Returns true when the user wants the run to continue.
+    /// </summary>
+    private async Task<bool> AskLoopGuardAsync(LoopSignal signal, CancellationToken ct)
+    {
+        var root = Root;
+        var formId = Ids.New("frm");
+        var text = signal.Kind == LoopKind.Tools
+            ? $"This looks like a loop: `{signal.Summary}` was issued {signal.Repeats} times without changing any file."
+            : $"I cut this reply off: the model repeated the same text {signal.Repeats} times.";
+        var card = _s.Store.AddMessage(root.Session, new Message
+        {
+            Role = "assistant",
+            Synthetic = true,
+            Model = ModelLabel(),
+            Text = text,
+            Question = new QuestionCard
+            {
+                Prompt = "Continue anyway?",
+                Options = ["Continue", "Stop"],
+                FormId = formId,
+                FieldKey = "q0",
+            },
+        });
+        _s.Log.LogWarning("Loop guard tripped in session {Session} ({Kind}): {Summary} x{Repeats}.",
+            Session.Id, signal.Kind, signal.Summary, signal.Repeats);
+
+        var tcs = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        root._questions[formId] = (tcs, card);
+        root.RefreshStatus();
+        BeginUserWait();
+        string answer;
+        try
+        {
+            await using (ct.Register(() => tcs.TrySetCanceled()))
+                answer = (await tcs.Task).FirstOrDefault() ?? "";
+        }
+        finally
+        {
+            EndUserWait();
+            root._questions.TryRemove(formId, out _);
+            if (SettleCard(card)) _s.Store.UpdateMessage(root.Session, card);
+            root.RefreshStatus();
+        }
+        return !StopsLoop(answer);
+    }
+
+    /// <summary>Only an explicit stop (or an empty answer) aborts: "Continue", free text and anything else keep going.</summary>
+    private static bool StopsLoop(string answer)
+    {
+        var a = (answer ?? "").Trim().ToLowerInvariant();
+        if (a.Length == 0) return true;
+        var first = a.Split([' ', ',', '.', '!', '?', ';', ':', '\t', '\n'], 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return first is "stop" or "no" or "nope" or "cancel" or "deny" or "abort" or "halt";
     }
 
     // --- subagents ----------------------------------------------------------------

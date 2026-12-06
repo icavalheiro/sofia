@@ -515,6 +515,12 @@ public sealed class ServerConfig
     public int PruneKeepSteps { get; set; } = 6;
     /// <summary>Tool results shorter than this many characters are never pruned.</summary>
     public int PruneMinChars { get; set; } = 2_000;
+    /// <summary>Stop a run that repeats itself (same tool step without file changes, or repeating reasoning) and ask the user whether to continue.</summary>
+    public bool LoopGuard { get; set; } = true;
+    /// <summary>Identical tool steps (same names and arguments, no file change in between) that trigger the loop card.</summary>
+    public int LoopToolRepeats { get; set; } = 3;
+    /// <summary>Repetitions of one line or sentence inside a single streamed reply that cut the stream.</summary>
+    public int LoopReasoningRepeats { get; set; } = 8;
     public bool Discovery { get; set; } = true;
     public int MaxToolOutput { get; set; } = 50_000;
     /// <summary>Keep the display (and system) from sleeping while an agent is working.</summary>

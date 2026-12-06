@@ -172,6 +172,38 @@ not running — still fail fast.
 Abort cancels the run token: streaming stops, running tools are killed and
 marked, pending approvals are cancelled.
 
+### Loop protection
+
+A model stuck repeating itself is stopped before the repetition is paid for
+again (`Agent/LoopGuard.cs`, one instance per run, reset at every turn and
+whenever the user sends something). Two detectors:
+
+- **Repeated steps.** Every step is fingerprinted (its tool names and
+  arguments, order-independent). When the same fingerprint arrives for the
+  `loopToolRepeats`-th time (default 3) within a window of the recent steps,
+  the guard asks before those calls run. Only a successful
+  `ToolKind.Write` call (`write`, `edit`, `apply_patch`) is progress, so
+  "run the same command again" is exactly what it catches, while a normal
+  edit → run → edit cycle resets the window.
+- **Repeating reasoning.** While a step streams, the tail of the reasoning and
+  of the text is inspected every ~150 new characters; when one line (or one
+  sentence, for replies without line breaks) of at least 16 characters appears
+  `loopReasoningRepeats` times (default 8) among the last 20 fragments, the
+  provider stream is dropped, the half-streamed tool calls are discarded (so
+  the replayed history never has a call without a result) and the card says so.
+
+Either case pauses the run and asks the user through a synthetic `QuestionCard`
+— "Continue anyway?" / `["Continue", "Stop"]` — created in the **root**
+conversation, so a looping subagent blocks its parent and the user sees the card
+where they are looking; the session status becomes `question` (sound and desktop
+notification fire as for any question) and typing in the composer answers it
+too. Continue executes the pending calls (or, after a cut-off reply, appends a
+one-line nudge and starts a new step); the acknowledgement means the same step
+is only challenged again after another full run of repeats (3, 6, 9 …). Stop
+marks the step, settles the skipped calls and ends the turn normally, leaving
+the conversation `idle` for the next prompt. Everything is configurable
+(`loopGuard`, `loopToolRepeats`, `loopReasoningRepeats` in Settings → General).
+
 ### Permissions
 
 | Mode | Read / network / question / task | Write (`write`, `edit`, `apply_patch`) | Execute (shell) | Browser | MCP (not read-only) |

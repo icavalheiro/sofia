@@ -685,6 +685,9 @@ interface ConfigDto {
   pruneThreshold: number        // context fraction that triggers pruning (clamped to [0.2, compactThreshold - 0.05])
   pruneKeepSteps: number        // assistant steps whose tool results stay intact (1–50)
   pruneMinChars: number         // results shorter than this are never pruned (200–100000)
+  loopGuard: boolean            // stop a run that repeats itself and ask the user whether to continue (default true)
+  loopToolRepeats: number       // identical tool steps without a file change before the loop card appears (2–10, default 3)
+  loopReasoningRepeats: number  // repetitions of one line/sentence inside a streamed reply before the stream is cut (3–50, default 8)
   discovery: boolean            // probe local runtimes
   maxToolOutput: number         // bytes kept per tool result
   keepScreenAwake: boolean      // hold the display awake while any agent run is active (server machine)

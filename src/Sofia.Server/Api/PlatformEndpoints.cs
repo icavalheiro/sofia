@@ -38,6 +38,12 @@ public sealed record ConfigPatch
     public double? PruneThreshold { get; init; }
     public int? PruneKeepSteps { get; init; }
     public int? PruneMinChars { get; init; }
+    /// <summary>Stop a run that repeats itself (same tool step without file changes, or repeating reasoning) and ask the user.</summary>
+    public bool? LoopGuard { get; init; }
+    /// <summary>Identical tool steps without a file change that trigger the loop card (2–10).</summary>
+    public int? LoopToolRepeats { get; init; }
+    /// <summary>Repetitions of one line or sentence inside a streamed reply that cut the stream (3–50).</summary>
+    public int? LoopReasoningRepeats { get; init; }
     public bool? Discovery { get; init; }
     public int? MaxToolOutput { get; init; }
     public bool? KeepScreenAwake { get; init; }
@@ -432,6 +438,9 @@ public static class PlatformEndpoints
             if (body.PruneThreshold is { } pruneThreshold) config.PruneThreshold = Math.Clamp(pruneThreshold, 0.2, effectiveCompact - 0.05);
             if (body.PruneKeepSteps is { } keepSteps) config.PruneKeepSteps = Math.Clamp(keepSteps, 1, 50);
             if (body.PruneMinChars is { } minChars) config.PruneMinChars = Math.Clamp(minChars, 200, 100_000);
+            if (body.LoopGuard is { } loopGuard) config.LoopGuard = loopGuard;
+            if (body.LoopToolRepeats is { } loopTools) config.LoopToolRepeats = Math.Clamp(loopTools, 2, 10);
+            if (body.LoopReasoningRepeats is { } loopReasoning) config.LoopReasoningRepeats = Math.Clamp(loopReasoning, 3, 50);
             // A compact threshold that drops below the pruning one invalidates the band: keep the invariant.
             if (config.PruneThreshold > effectiveCompact - 0.05) config.PruneThreshold = Math.Max(0.2, effectiveCompact - 0.05);
             if (body.Discovery is { } discovery)
@@ -538,6 +547,9 @@ public static class PlatformEndpoints
             c.PruneThreshold,
             c.PruneKeepSteps,
             c.PruneMinChars,
+            c.LoopGuard,
+            c.LoopToolRepeats,
+            c.LoopReasoningRepeats,
             c.Discovery,
             c.MaxToolOutput,
             c.KeepScreenAwake,

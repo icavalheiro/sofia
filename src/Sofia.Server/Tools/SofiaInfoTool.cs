@@ -196,6 +196,7 @@ public sealed class SofiaInfoTool(
         sb.AppendLine($"- shell: \"{c.Shell}\" ('' = pwsh/powershell on Windows, bash elsewhere)");
         sb.AppendLine($"- autoCompact: {Json(c.AutoCompact)}; compactThreshold: {c.CompactThreshold} (fraction of the context window, 0.3–0.98)");
         sb.AppendLine($"- pruneToolResults: {Json(c.PruneToolResults)}; pruneThreshold: {c.PruneThreshold} (context fraction that triggers pruning old tool results, kept at least 5% below compactThreshold); pruneKeepSteps: {c.PruneKeepSteps} (assistant steps whose tool results stay intact); pruneMinChars: {c.PruneMinChars} (results shorter than this are never pruned)");
+        sb.AppendLine($"- loopGuard: {Json(c.LoopGuard)} (stop a run that repeats itself and ask whether to continue); loopToolRepeats: {c.LoopToolRepeats} (identical steps without a file change before the card appears, 2–10); loopReasoningRepeats: {c.LoopReasoningRepeats} (repetitions of one line inside a reply before the stream is cut, 3–50)");
         sb.AppendLine($"- discovery: {Json(c.Discovery)} (probe local runtimes)");
         sb.AppendLine($"- maxToolOutput: {c.MaxToolOutput}");
         sb.AppendLine($"- keepScreenAwake: {Json(c.KeepScreenAwake)}");

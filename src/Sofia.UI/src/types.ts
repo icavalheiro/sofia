@@ -266,6 +266,12 @@ export interface ConfigDto
   pruneThreshold: number;
   pruneKeepSteps: number;
   pruneMinChars: number;
+  /** Stop a run that repeats itself (same tool step without file changes, or repeating reasoning) and ask the user. */
+  loopGuard: boolean;
+  /** Identical tool steps without a file change that trigger the loop card (2-10). */
+  loopToolRepeats: number;
+  /** Repetitions of one line or sentence inside a streamed reply that cut the stream (3-50). */
+  loopReasoningRepeats: number;
   discovery: boolean;
   maxToolOutput: number;
   keepScreenAwake: boolean;

@@ -598,6 +598,18 @@ function savePruneKeepSteps(event: Event): void {
   void saveConfig({ pruneKeepSteps: Math.min(50, Math.max(1, Math.round(value))) })
 }
 
+function saveLoopToolRepeats(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  void saveConfig({ loopToolRepeats: Math.min(10, Math.max(2, Math.round(value))) })
+}
+
+function saveLoopReasoningRepeats(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  void saveConfig({ loopReasoningRepeats: Math.min(50, Math.max(3, Math.round(value))) })
+}
+
 function saveShell(): void {
   if (!config.value || shellDraft.value.trim() === config.value.shell) return
   void saveConfig({ shell: shellDraft.value.trim() })
@@ -1114,6 +1126,55 @@ onBeforeUnmount(stopEvents)
                       :value="config.pruneKeepSteps"
                       :disabled="!config.autoCompact || !config.pruneToolResults"
                       @change="savePruneKeepSteps"
+                    />
+                  </div>
+
+                  <label class="row">
+                    <span class="row-text">
+                      <span class="row-title">Loop protection</span>
+                      <span class="row-sub">Stop a run that repeats the same step without changes, or repeats its reasoning, and ask whether to continue.</span>
+                    </span>
+                    <button
+                      class="toggle"
+                      :class="{ 'toggle--on': config.loopGuard }"
+                      type="button"
+                      role="switch"
+                      :aria-checked="config.loopGuard"
+                      @click="saveConfig({ loopGuard: !config.loopGuard })"
+                    ><span class="knob" /></button>
+                  </label>
+
+                  <div class="row">
+                    <span class="row-text">
+                      <span class="row-title">Loop tool repeats</span>
+                      <span class="row-sub">Identical steps without a file change before the loop card appears.</span>
+                    </span>
+                    <input
+                      class="field-input cfg-input cfg-input--num"
+                      type="number"
+                      min="2"
+                      max="10"
+                      step="1"
+                      :value="config.loopToolRepeats"
+                      :disabled="!config.loopGuard"
+                      @change="saveLoopToolRepeats"
+                    />
+                  </div>
+
+                  <div class="row">
+                    <span class="row-text">
+                      <span class="row-title">Loop reasoning repeats</span>
+                      <span class="row-sub">Repetitions of one line inside a reply before the stream is cut.</span>
+                    </span>
+                    <input
+                      class="field-input cfg-input cfg-input--num"
+                      type="number"
+                      min="3"
+                      max="50"
+                      step="1"
+                      :value="config.loopReasoningRepeats"
+                      :disabled="!config.loopGuard"
+                      @change="saveLoopReasoningRepeats"
                     />
                   </div>
 
