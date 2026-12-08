@@ -322,9 +322,9 @@ interface ModelDto {
   context: string          // '128K ctx'
   connected: boolean
   reasoning: boolean
-  vision: boolean
-  audio: boolean           // accepts audio input (runtime metadata or known family)
-  video: boolean           // accepts video input (runtime metadata only)
+  vision: boolean          // accepts image input (runtime modalities or known family)
+  audio: boolean           // accepts audio input (runtime modalities or known family)
+  video: boolean           // accepts video input (runtime modalities only)
   loaded?: boolean         // local runtimes that report it
   enabled: boolean         // false when switched off in Settings
   singleClient?: boolean   // one conversation at a time; true by default for local models

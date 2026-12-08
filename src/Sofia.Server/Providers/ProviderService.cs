@@ -405,11 +405,13 @@ public sealed class ProviderService(SofiaDb db, IHttpClientFactory httpFactory, 
                 var vision = known?.Vision ?? ModelLimits.LooksVision(id);
                 var audio = false;
                 var video = false;
-                if (item["architecture"]?["input_modalities"] is JsonArray modalities)
+                // Runtimes declare input media either as plain names (architecture.input_modalities) or as MIME
+                // types (OpenCode Go / models.dev modalities.input). Both shapes can appear on the same entry.
+                if (InputMedia(item) is { } media)
                 {
-                    vision = modalities.Any(x => x?.GetValue<string>() == "image");
-                    audio = modalities.Any(x => x?.GetValue<string>() == "audio");
-                    video = modalities.Any(x => x?.GetValue<string>() == "video");
+                    vision = media.Image;
+                    audio = media.Audio;
+                    video = media.Video;
                 }
                 result.Add(new DiscoveredModel(id, label, ctx, Math.Min(maxOut, ctx), reasoning, vision, loaded, audio, video));
             }
@@ -430,6 +432,35 @@ public sealed class ProviderService(SofiaDb db, IHttpClientFactory httpFactory, 
         foreach (var id in provider.Models)
             if (found.All(m => m.Id != id)) found.Add(Fallback(provider, id));
         return found;
+    }
+
+    /// <summary>
+    /// Input media a model entry declares, from plain modality names or MIME types across both shapes runtimes
+    /// use. Null when the entry declares no input media at all, so the name heuristics stay in charge then.
+    /// </summary>
+    private static (bool Image, bool Audio, bool Video)? InputMedia(JsonNode? item)
+    {
+        var found = false;
+        var image = false;
+        var audio = false;
+        var video = false;
+        void Read(JsonArray? values)
+        {
+            if (values is null) return;
+            found = true;
+            foreach (var value in values)
+            {
+                if (value is not JsonValue node || !node.TryGetValue<string>(out var name) || string.IsNullOrWhiteSpace(name)) continue;
+                var slash = name.IndexOf('/');
+                var kind = slash > 0 ? name[..slash] : name;
+                if (kind.Equals("image", StringComparison.OrdinalIgnoreCase)) image = true;
+                else if (kind.Equals("audio", StringComparison.OrdinalIgnoreCase)) audio = true;
+                else if (kind.Equals("video", StringComparison.OrdinalIgnoreCase)) video = true;
+            }
+        }
+        Read(item?["architecture"]?["input_modalities"] as JsonArray);
+        Read(item?["modalities"]?["input"] as JsonArray);
+        return found ? (image, audio, video) : null;
     }
 
     private static int? Int(JsonNode? node)

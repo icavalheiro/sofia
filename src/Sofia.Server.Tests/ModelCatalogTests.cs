@@ -269,4 +269,71 @@ public class ProviderServiceLimitsTests
         Assert.Equal(4321, beam.MaxOutput);
         Assert.Equal(12345, provider.KnownContext["beam-free"]);
     }
+
+    [Fact]
+    public async Task OpenCodeGoModalitiesInputMakesHy4FlashVisionCapable()
+    {
+        using var db = Db();
+        var provider = new ProviderConfig { Id = "opencode-go", Name = "OpenCode Go", Flavor = "opencode-go", BaseUrl = "http://127.0.0.1:9/v1" };
+        db.Providers.Insert(provider);
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {"data":[{"id":"hy4-flash","name":"Hy4 flash","modalities":{"input":["text","image/jpeg","image/png"]}}]}
+            """),
+        });
+
+        var models = await Providers(db, handler).ListModelsAsync(provider, CancellationToken.None);
+
+        var hy4 = Assert.Single(models, m => m.Id == "hy4-flash");
+        Assert.True(hy4.Vision);
+        Assert.True(ModelLimits.Known("hy4-flash")!.Vision);
+        Assert.True(new ModelInfo { ModelId = hy4.Id, Vision = hy4.Vision }.CanSeeImages);
+    }
+
+    [Fact]
+    public async Task TextOnlyModalitiesInputDoesNotClaimVision()
+    {
+        using var db = Db();
+        var provider = new ProviderConfig { Id = "opencode-go", Name = "OpenCode Go", Flavor = "opencode-go", BaseUrl = "http://127.0.0.1:9/v1" };
+        db.Providers.Insert(provider);
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"data":[{"id":"flat-model","modalities":{"input":["text"]}}]}"""),
+        });
+
+        var models = await Providers(db, handler).ListModelsAsync(provider, CancellationToken.None);
+
+        var flat = Assert.Single(models, m => m.Id == "flat-model");
+        Assert.False(flat.Vision);
+        Assert.False(flat.Audio);
+        Assert.False(flat.Video);
+    }
+
+    [Fact]
+    public async Task BothModalityShapesAndMimeTypesDeclareMedia()
+    {
+        using var db = Db();
+        var provider = new ProviderConfig { Id = "opencode-go", Name = "OpenCode Go", Flavor = "opencode-go", BaseUrl = "http://127.0.0.1:9/v1" };
+        db.Providers.Insert(provider);
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+            {"data":[
+              {"id":"legacy-vision","architecture":{"input_modalities":["text","image"]}},
+              {"id":"mixed-vision","architecture":{"input_modalities":["text"]},"modalities":{"input":["image/webp"]}},
+              {"id":"media-model","modalities":{"input":["text","audio/wav","video/mp4"]}}
+            ]}
+            """),
+        });
+
+        var models = await Providers(db, handler).ListModelsAsync(provider, CancellationToken.None);
+
+        Assert.True(Assert.Single(models, m => m.Id == "legacy-vision").Vision);
+        Assert.True(Assert.Single(models, m => m.Id == "mixed-vision").Vision);
+        var media = Assert.Single(models, m => m.Id == "media-model");
+        Assert.False(media.Vision);
+        Assert.True(media.Audio);
+        Assert.True(media.Video);
+    }
 }

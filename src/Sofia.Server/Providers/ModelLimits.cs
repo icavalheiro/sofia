@@ -74,7 +74,7 @@ public static class ModelLimits
         ("minimax-m2", new(true, false)),
         ("mimo-v2", new(true, false)),
         ("longcat-2", new(true, false)),
-        ("hy4", new(true, false)),
+        ("hy4", new(true, true)),
         ("hy3", new(true, false)),
         ("step-5", new(true, true)),
         ("kimi-k2", new(false, false)),

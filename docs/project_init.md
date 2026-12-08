@@ -670,8 +670,9 @@ finishes, the setting is turned off or the server stops.
   Anthropic reports none), the last value a runtime reported while the model was
   loaded (`ProviderConfig.KnownContext`), the **models.dev catalog**, and finally
   one documented constant (`ModelLimits.FallbackContext`, 32K). No context or
-  output limit is hardcoded anywhere else; prices, `Reasoning`, `Vision` and
-  `Audio` still come from `Providers/ModelLimits.cs`.
+  output limit is hardcoded anywhere else; prices and family fallbacks for
+  `Reasoning`, `Vision` and `Audio` come from `Providers/ModelLimits.cs`, with
+  explicit runtime modality metadata taking precedence over the table.
 - `Providers/ModelCatalog.cs` is that catalog. It boots from the trimmed snapshot
   committed as `Providers/ModelsDevSnapshot.json` (embedded resource; regenerate
   with `node script/update-model-snapshot.mjs`), replaces it with the copy cached
@@ -709,10 +710,13 @@ finishes, the setting is turned off or the server stops.
 - Media input: the `read` tool attaches image, audio and video files (type sniffed
   from magic bytes; 15 MB for images, 20 MB for audio/video) through the same
   `ToolResult.Images` path as screenshots. Images go to models not known to be
-  text-only. Audio (`input_audio`, wav/mp3 only) and video (`video_url` data URL)
-  go only to OpenAI-compatible models whose `ModelInfo.Audio` / `Video` is set from
-  runtime metadata (`input_modalities`, llama.cpp `/props` `modalities.audio`) or,
-  for audio, a model-name heuristic; video is never guessed. Anything else becomes a
+  text-only; explicit metadata from `architecture.input_modalities` or
+  OpenCode Go / models.dev `modalities.input` (MIME strings such as `image/jpeg`)
+  decides first, then the `ModelLimits` family table. Audio (`input_audio`,
+  wav/mp3 only) and video (`video_url` data URL) go only to OpenAI-compatible
+  models whose `ModelInfo.Audio` / `Video` is set from the same runtime metadata
+  (plus llama.cpp `/props` `modalities.audio`) or, for audio, a model-name
+  heuristic; video is never guessed. Anything else becomes a
   text note, because an unsupported part would fail every later request. Anthropic
   has no audio/video input.
 
