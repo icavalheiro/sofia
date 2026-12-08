@@ -80,6 +80,12 @@ const answering = computed(() => {
 const waitingHere = computed(() => activeConversation.value?.status === 'waiting')
 const showSpinner = computed(() => (workingHere.value || waitingHere.value) && !answering.value)
 
+/** Provider-reported prompt prefill progress; absent (or queued) means show only the mug. */
+const promptProgress = computed<number | null>(() => {
+  const percent = activeConversation.value?.promptProgress
+  return !waitingHere.value && typeof percent === 'number' ? Math.round(percent) : null
+})
+
 /** Follow-ups the server holds back (steer / queue), shown greyed until they reach the model. */
 const pendingMessages = computed(() => {
   const conv = activeConversation.value
@@ -244,6 +250,9 @@ watch(
       <!-- Working indicator: a lone spinner centred below the transcript, only until the LLM starts answering. -->
       <div v-if="showSpinner" class="working" role="status" :aria-label="t('chat.working')">
         <SofiaIcon class="spinner" name="loader" spin :paused="waitingHere" :size="'1.6rem'" />
+        <span v-if="promptProgress !== null" class="working-progress" aria-hidden="true">
+          {{ t('chat.promptProgress', { percent: promptProgress }) }}
+        </span>
       </div>
 
       <ChatMessageItem v-for="p in pendingMessages" :key="p.message.id" :message="p.message" :pending="p.delivery" />
@@ -320,12 +329,20 @@ watch(
 /* --- working spinner ------------------------------------------------------ */
 .working {
   display: flex;
+  flex-direction: column;
+  align-items: center;
   justify-content: center;
+  gap: 0.55rem;
   padding: 1rem 0;
 }
 
 .spinner {
   color: var(--sofia-primary);
+}
+
+.working-progress {
+  font-size: 0.8125rem;
+  color: var(--sofia-text-muted);
 }
 
 /* --- elided block --------------------------------------------------------- */

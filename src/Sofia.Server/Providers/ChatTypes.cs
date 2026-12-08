@@ -58,6 +58,8 @@ public sealed record ReasoningSignature(string Signature) : StreamEvent;
 public sealed record ToolCallStarted(int Index, string Id, string Name) : StreamEvent;
 public sealed record ToolCallArgumentsDelta(int Index, string Delta) : StreamEvent;
 public sealed record UsageReported(Usage Usage, double? TokensPerSecond) : StreamEvent;
+/// <summary>Prompt prefill progress (0–100) reported by runtimes such as llama.cpp.</summary>
+public sealed record PromptProgress(int Percent) : StreamEvent;
 public sealed record StreamFinished(string Reason) : StreamEvent;
 
 public sealed class ProviderException(string message, int? status = null) : Exception(message)

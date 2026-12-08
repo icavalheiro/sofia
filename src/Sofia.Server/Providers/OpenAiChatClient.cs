@@ -18,6 +18,16 @@ public sealed class OpenAiChatClient(HttpClient http, ProviderConfig provider, P
     public static bool PreservesThinking(ProviderConfig provider) =>
         provider.PreserveThinking ?? ReasoningEchoFlavors.Contains(provider.Flavor);
 
+    /// <summary>
+    /// llama.cpp only streams prefill progress when asked. Local runtimes and endpoints with an explicit port
+    /// (including LAN-hosted servers) accept the opt-in; strict cloud gateways must not see the unknown field.
+    /// </summary>
+    internal static bool RequestsPromptProgress(ProviderConfig provider)
+    {
+        if (provider.Kind == "local" || LocalFlavors.Contains(provider.Flavor)) return true;
+        return Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out var uri) && !uri.IsDefaultPort;
+    }
+
     public async IAsyncEnumerable<StreamEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken ct)
     {
         var body = BuildBody(request);
@@ -61,6 +71,7 @@ public sealed class OpenAiChatClient(HttpClient http, ProviderConfig provider, P
             var splitter = new ThinkTagSplitter();
             var toolIndexes = new Dictionary<int, string>();
             var finish = "stop";
+            var lastProgress = -1;
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             await foreach (var (_, data) in Sse.ReadAsync(stream, ct))
             {
@@ -78,6 +89,20 @@ public sealed class OpenAiChatClient(HttpClient http, ProviderConfig provider, P
 
                 if (chunk["error"] is JsonNode error)
                     throw new ProviderException($"{provider.Name}: {error["message"]?.GetValue<string>() ?? error.ToJsonString()}");
+
+                // llama.cpp sends progress as a top-level extension on otherwise empty chunks, so read it before
+                // the `choices` check. llama.cpp counts cached tokens as processed: overall progress is processed/total.
+                var progress = chunk["prompt_progress"];
+                if (progress?["processed"] is JsonValue processed && processed.TryGetValue<int>(out var done)
+                    && progress["total"] is JsonValue total && total.TryGetValue<int>(out var size) && size > 0)
+                {
+                    var percent = Math.Clamp((int)Math.Round(done * 100.0 / size), 0, 100);
+                    if (percent != lastProgress)
+                    {
+                        lastProgress = percent;
+                        yield return new PromptProgress(percent);
+                    }
+                }
 
                 if (chunk["usage"] is JsonObject usage && usage.Count > 0)
                     yield return new UsageReported(ParseUsage(usage, chunk["timings"]), chunk["timings"]?["predicted_per_second"]?.GetValue<double>());
@@ -236,6 +261,7 @@ public sealed class OpenAiChatClient(HttpClient http, ProviderConfig provider, P
             ["stream"] = true,
             ["stream_options"] = new JsonObject { ["include_usage"] = true },
         };
+        if (RequestsPromptProgress(provider)) body["return_progress"] = true;
 
         if (provider.Flavor == "openai") body["max_completion_tokens"] = request.MaxTokens;
         else body["max_tokens"] = request.MaxTokens;

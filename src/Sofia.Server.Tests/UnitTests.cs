@@ -136,6 +136,40 @@ public class ProviderBodyTests
         Assert.Equal(8192, body["max_tokens"]!.GetValue<int>());
     }
 
+    /// <summary>llama.cpp-style progress is opt-in for local runtimes and port-mapped LAN servers only.</summary>
+    [Theory]
+    [InlineData("llamacpp", "http://127.0.0.1:8080/v1", true)]
+    [InlineData("generic", "http://192.168.1.20:8000/v1", true)]
+    [InlineData("openai", "https://api.openai.com/v1", false)]
+    [InlineData("generic", "https://llm.example.com/v1", false)]
+    public void PromptProgressOptInTargetsLocalAndPortMappedProviders(string flavor, string baseUrl, bool expected)
+    {
+        var body = new OpenAiChatClient(new HttpClient(), new ProviderConfig { Flavor = flavor, BaseUrl = baseUrl }).BuildBody(Request());
+        Assert.Equal(expected, body["return_progress"]?.GetValue<bool>() == true);
+    }
+
+    /// <summary>Progress chunks arrive before content and may carry no choices at all.</summary>
+    [Fact]
+    public async Task OpenAiStreamReadsPromptProgressFromExtensionChunks()
+    {
+        const string sse = """
+            data: {"choices":[{"delta":{"role":"assistant","content":null}}],"prompt_progress":{"total":200,"cache":0,"processed":50,"time_ms":12}}
+
+            data: {"prompt_progress":{"total":200,"cache":0,"processed":250,"time_ms":30}}
+
+            data: {"choices":[{"delta":{"content":"hi"}}],"prompt_progress":{"total":200,"cache":0,"processed":200,"time_ms":40}}
+
+            data: [DONE]
+
+            """;
+        var client = new OpenAiChatClient(new CapturingHandler(sse).Http(),
+            new ProviderConfig { Name = "llama.cpp", Flavor = "llamacpp", BaseUrl = "http://127.0.0.1:8080/v1" });
+        var progress = new List<int>();
+        await foreach (var ev in client.StreamAsync(Request(), CancellationToken.None))
+            if (ev is PromptProgress p) progress.Add(p.Percent);
+        Assert.Equal(new[] { 25, 100 }, progress);
+    }
+
     [Fact]
     public void DeepSeekBodyTogglesThinkingAndEchoesReasoning()
     {
@@ -371,7 +405,7 @@ public class ProviderBodyTests
     }
 
     /// <summary>Minimal transport: keeps the request it was given and answers with an empty SSE body.</summary>
-    private sealed class CapturingHandler : HttpMessageHandler
+    private sealed class CapturingHandler(string body = "data: [DONE]\n\n") : HttpMessageHandler
     {
         private HttpRequestMessage? _request;
         /// <summary>The request the client sent; throws when a test reads it before any call.</summary>
@@ -382,7 +416,7 @@ public class ProviderBodyTests
             _request = request;
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new StringContent("data: [DONE]\n\n", System.Text.Encoding.UTF8, "text/event-stream"),
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "text/event-stream"),
             });
         }
     }

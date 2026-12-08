@@ -68,6 +68,7 @@ const en: Dict = {
   'report.open': 'Open report',
 
   'chat.working': 'Sofia is working…',
+  'chat.promptProgress': 'Prompt processing {percent}%',
   'chat.pendingSteer': 'Steer · sends after the current step',
   'chat.pendingQueue': 'Queued · sends after the reply',
   'chat.providerRetrying': 'Retrying the model · attempt {attempt} of {attempts}',
@@ -394,6 +395,7 @@ const pt: Dict = {
   'report.open': 'Abrir relatório',
 
   'chat.working': 'Sofia está trabalhando…',
+  'chat.promptProgress': 'Processando o prompt {percent}%',
   'chat.pendingSteer': 'Direcionar · envia após a etapa atual',
   'chat.pendingQueue': 'Na fila · envia após a resposta',
   'chat.providerRetrying': 'Repetindo o modelo · tentativa {attempt} de {attempts}',
@@ -714,6 +716,7 @@ const es: Dict = {
   'report.open': 'Abrir informe',
 
   'chat.working': 'Sofia está trabajando…',
+  'chat.promptProgress': 'Procesando el prompt {percent}%',
   'chat.pendingSteer': 'Dirigir · se envía tras el paso actual',
   'chat.pendingQueue': 'En cola · se envía tras la respuesta',
   'chat.providerRetrying': 'Reintentando el modelo · intento {attempt} de {attempts}',
@@ -977,6 +980,7 @@ const fr: Dict = {
   'report.open': 'Ouvrir le rapport',
 
   'chat.working': 'Sofia travaille…',
+  'chat.promptProgress': 'Traitement du prompt {percent} %',
   'chat.pendingSteer': 'Orientation · envoyé après l’étape en cours',
   'chat.pendingQueue': 'En file · envoyé après la réponse',
   'chat.providerRetrying': 'Nouvelle tentative du modèle · essai {attempt} sur {attempts}',
@@ -1238,6 +1242,7 @@ const zh: Dict = {
   'report.open': '打开报告',
 
   'chat.working': 'Sofia 正在处理…',
+  'chat.promptProgress': '提示词处理 {percent}%',
   'chat.pendingSteer': '引导 · 当前步骤后发送',
   'chat.pendingQueue': '排队 · 回复结束后发送',
   'chat.providerRetrying': '正在重试模型 · 第 {attempt} 次（共 {attempts} 次）',
@@ -1496,6 +1501,7 @@ const ja: Dict = {
   'report.open': 'レポートを開く',
 
   'chat.working': 'Sofia が作業中…',
+  'chat.promptProgress': 'プロンプト処理 {percent}%',
   'chat.pendingSteer': 'ステアリング · 現在のステップの後に送信',
   'chat.pendingQueue': 'キュー · 返信の後に送信',
   'chat.providerRetrying': 'モデルを再試行中 · {attempts}回中{attempt}回目',

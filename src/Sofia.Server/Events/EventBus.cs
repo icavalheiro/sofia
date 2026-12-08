@@ -20,6 +20,8 @@ public static class EventTypes
     public const string SessionDeleted = "session.deleted";
     public const string SessionStatus = "session.status";
     public const string SessionMetrics = "session.metrics";
+    /// <summary>Prompt prefill progress for a run; `percent: null` hides the indicator.</summary>
+    public const string PromptProgress = "session.prompt_progress";
     public const string MessageCreated = "message.created";
     public const string MessageUpdated = "message.updated";
     public const string MessageDelta = "message.delta";

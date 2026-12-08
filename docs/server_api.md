@@ -48,6 +48,7 @@ interface SofiaEvent {
 | `session.deleted` | `{ id, workspaceId }` | |
 | `session.status` | `{ status: SessionStatus, error?: string }` | Run state changed |
 | `session.metrics` | `MetricsDto` | Live run readouts (≈2/s while running, and once when a request ends) |
+| `session.prompt_progress` | `{ percent: number \| null }` | Prompt prefill progress (0–100); `null` hides the indicator. Only providers that expose it (currently llama.cpp with `return_progress`) send numeric values |
 | `message.created` | `MessageDto` | Append to the transcript |
 | `message.updated` | `MessageDto` | Replace the message with the same `id` |
 | `message.delta` | `{ messageId, field: "text" \| "reasoning", delta }` | Append `delta` to that field |

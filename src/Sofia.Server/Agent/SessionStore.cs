@@ -312,6 +312,10 @@ public sealed class SessionStore(SofiaDb db, IEventBus bus, ProviderService prov
     public void PublishMetrics(Session session, object metrics) =>
         bus.Publish(EventTypes.SessionMetrics, metrics, session.Id, session.WorkspaceId);
 
+    /// <summary>Publishes prompt prefill progress; null tells clients to hide the indicator.</summary>
+    public void PublishPromptProgress(Session session, int? percent) =>
+        bus.Publish(EventTypes.PromptProgress, new { percent }, session.Id, session.WorkspaceId);
+
     public void DeleteSession(Session session)
     {
         var children = db.Sessions.Find(s => s.ParentId == session.Id).ToList();

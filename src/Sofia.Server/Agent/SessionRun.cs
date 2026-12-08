@@ -899,12 +899,22 @@ public sealed class SessionRun : IToolHost
             return seconds > 0.2 ? approxOut / seconds : 0;
         }
 
+        // Prefill progress is only meaningful until the first output of this step; a later tool step can report it again.
+        int? lastProgress = null;
+        void SetPromptProgress(int? percent)
+        {
+            if (lastProgress == percent) return;
+            lastProgress = percent;
+            _s.Store.PublishPromptProgress(Session, percent);
+        }
+
         await foreach (var ev in client.StreamAsync(request, ct))
         {
             switch (ev)
             {
                 case TextDelta t when t.Text.Length > 0:
                     {
+                        SetPromptProgress(null);
                         firstToken ??= stepClock.Elapsed;
                         approxOut += Text.EstimateTokens(t.Text);
                         string text;
@@ -919,6 +929,7 @@ public sealed class SessionRun : IToolHost
                     }
                 case ReasoningDelta r when r.Text.Length > 0:
                     {
+                        SetPromptProgress(null);
                         firstToken ??= stepClock.Elapsed;
                         approxOut += Text.EstimateTokens(r.Text);
                         string reasoning;
@@ -936,6 +947,7 @@ public sealed class SessionRun : IToolHost
                     break;
                 case ToolCallStarted started:
                     {
+                        SetPromptProgress(null);
                         firstToken ??= stepClock.Elapsed;
                         var call = new ToolCall { Id = started.Id, Name = started.Name, Summary = started.Name };
                         builders[started.Index] = (call, new StringBuilder());
@@ -953,6 +965,9 @@ public sealed class SessionRun : IToolHost
                 case UsageReported u:
                     usage = u.Usage;
                     reportedTps = u.TokensPerSecond;
+                    break;
+                case PromptProgress p:
+                    SetPromptProgress(p.Percent);
                     break;
                 case StreamFinished f:
                     finish = f.Reason;
@@ -972,6 +987,9 @@ public sealed class SessionRun : IToolHost
                 PublishMetrics(LiveTps());
             }
         }
+
+        // Also covers a loop-guard break: no percentage may linger after the step stops streaming.
+        SetPromptProgress(null);
 
         var byName = tools.GroupBy(t => t.Name).ToDictionary(g => g.Key, g => g.First());
         var calls = new List<ToolCall>();

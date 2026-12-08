@@ -22,6 +22,7 @@ import
     type MetricsDto,
     type ModelOption,
     type PermissionModeId,
+    type PromptProgressDto,
     type ReasoningModeId,
     type SessionDto,
     type SessionStatus,
@@ -550,6 +551,8 @@ function setStatusLocal ( conv: Conversation, status: WorkspaceStatus ): void
 {
   conv.status = status;
   conv.working = status === 'working';
+  // Prefill progress belongs to the run that is working; queued, idle and attention states have none.
+  if ( status !== 'working' ) conv.promptProgress = null;
 }
 
 /** Desktop notification when a session needs attention and the window is not focused. */
@@ -797,6 +800,7 @@ function loadConversation ( conv: Conversation ): Promise<void>
     {
       const s = await api<SessionDto>( 'GET', `/api/sessions/${ conv.id }` );
       applySessionDetails( conv, s );
+      conv.promptProgress = null;
       conv.messages = ( s.messages ?? [] ).map( mapMessage );
       conv.loaded = true;
       if ( s.status ) applyStatus( conv, s.status, true );
@@ -1042,6 +1046,14 @@ function handleEvent ( event: SofiaEvent ): void
       if ( conv.id === state.activeConversationId ) applyMetrics( data );
       break;
     }
+    case 'session.prompt_progress': {
+      const conv = conversationForEvent( event );
+      const data = event.data as PromptProgressDto | null;
+      if ( !conv || !data ) break;
+      // Latest value wins: SignalR has no event ids, so an old run must never move the indicator backwards.
+      conv.promptProgress = typeof data.percent === 'number' ? Math.max( 0, Math.min( 100, Math.round( data.percent ) ) ) : null;
+      break;
+    }
     case 'message.created':
     case 'message.updated': {
       const dto = event.data as MessageDto;
@@ -1074,6 +1086,8 @@ function handleEvent ( event: SofiaEvent ): void
         if ( !message ) continue;
         if ( data.field === 'reasoning' ) message.reasoning = ( message.reasoning ?? '' ) + data.delta;
         else message.text = ( message.text ?? '' ) + data.delta;
+        // First output of the run: the spinner is about to go away and the percentage must not linger.
+        conv.promptProgress = null;
         break;
       }
       break;

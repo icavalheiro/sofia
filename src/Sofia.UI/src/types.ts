@@ -210,6 +210,12 @@ export interface QueuedMessageDto
   attachments?: AttachmentDto[];
 }
 
+/** Prompt prefill progress from the provider; `null` clears the indicator. */
+export interface PromptProgressDto
+{
+  percent: number | null;
+}
+
 export interface MetricsDto
 {
   /** Clock of the request in flight (ms); 0 between runs. */
@@ -649,6 +655,8 @@ export interface Conversation
   status: WorkspaceStatus;
   /** Mirrors `status === 'working'` (drives the sidebar animation). */
   working: boolean;
+  /** Last reported prompt prefill percentage (0–100); cleared at first output or run end. */
+  promptProgress?: number | null;
   /** Set for subagent sessions (hidden from the sidebar). */
   parentId?: string;
   /** Parked in the workspace's "Archived" folder (hidden from the normal list). */
