@@ -146,6 +146,27 @@ public sealed class CompactionRevertTests : IDisposable
         Assert.DoesNotContain(survived, m => m.Summary == true);
     }
 
+    [Fact]
+    public async Task AStepKeepsTheFrozenPrefixSplitInTheContext()
+    {
+        var http = _factory.CreateClient();
+        var provider = await Post(http, "/api/providers", new { name = "Plain", type = "openai", baseUrl = "http://plain.llm/v1", apiKey = "test" });
+        var modelId = $"{provider.GetProperty("id").GetString()}/fake-model";
+        var workspace = await Post(http, "/api/workspaces", new { kind = "folder", path = _project });
+        var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
+        await http.PatchAsJsonAsync($"/api/sessions/{sessionId}", new { modelId });
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "hello there", permissionMode = "read-only" });
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
+
+        // A finished step rewrites `used`/`limit` and nothing else: the frozen prefix split has to survive it, or the
+        // composer meter drops its colors after the first reply (it used to be replaced by a record with both zeroed).
+        var context = session.GetProperty("context");
+        Assert.True(context.GetProperty("systemTokens").GetInt32() > 0, $"system prompt tokens missing: {context}");
+        Assert.True(context.GetProperty("toolTokens").GetInt32() > 0, $"tool schema tokens missing: {context}");
+        Assert.True(context.GetProperty("used").GetInt32() > 0, $"used tokens missing: {context}");
+    }
+
     private sealed record Seeded(string SessionId, Message First, Message Second, Message AfterCompaction);
 
     /// <summary>

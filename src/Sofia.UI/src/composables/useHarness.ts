@@ -11,6 +11,7 @@ import
     type AttachmentDto,
     type AttachmentKind,
     type ConfigChangedDto,
+    type ContextDto,
     type Conversation,
     type ConversationSummaryDto,
     type IdeEditorDto,
@@ -590,29 +591,62 @@ function applyStatus ( conv: Conversation, status: SessionStatus, quiet = false 
   else if ( next === 'idle' && BUSY.has( prev ) ) playSound( 'done' );
 }
 
+/**
+ * Last known frozen-prefix split (system prompt + tool schemas) per conversation. The prefix is frozen for the whole
+ * conversation, so a payload that only carries `used`/`limit` — an older server, a session row saved before the split
+ * existed, or a step that re-wrote the context without it — must not collapse the meter back into one plain
+ * "context" segment: the last numbers we saw still hold until new ones arrive.
+ */
+const contextSplits = new Map<string, { system: number; tools: number }>();
+
+/** Most recent split learned from any conversation: a transient guess for a chat that has never reported one. */
+let lastKnownSplit: { system: number; tools: number } | null = null;
+
+/** Split for a conversation: the payload's values when it has them, else the last ones we knew. */
+function contextSplit ( conv: Conversation | undefined, context: ContextDto | undefined ): { system: number; tools: number }
+{
+  const system = context?.systemTokens ?? 0;
+  const tools = context?.toolTokens ?? 0;
+  if ( system > 0 || tools > 0 )
+  {
+    lastKnownSplit = { system, tools };
+    if ( conv ) contextSplits.set( conv.id, lastKnownSplit );
+    return lastKnownSplit;
+  }
+  // The prefix is frozen per conversation but built from the same agent/tools, so an older session that never
+  // reported its own split still gets a colored meter instead of the plain one-segment fallback. A remembered prefix
+  // that no longer fits inside what this session has used can only be another chat's numbers: fall back and let the
+  // next step publish the real ones.
+  const known = ( conv && contextSplits.get( conv.id ) ) || lastKnownSplit;
+  const used = context?.used ?? 0;
+  return known && ( used <= 0 || known.system + known.tools <= used ) ? known : { system: 0, tools: 0 };
+}
+
 function resetMetricsFor ( conv: Conversation | undefined ): void
 {
   // A chat that is not running shows what its last request took (persisted on the session).
+  const split = contextSplit( conv, conv?.context );
   metrics.durationMs = conv?.lastTurnMs ?? 0;
   metrics.tokensPerSec = 0;
   metrics.sessionCost = conv?.usage?.cost ?? 0;
   metrics.costAvailable = ( conv?.usage?.cost ?? 0 ) > 0;
   metrics.contextUsed = conv?.context?.used ?? 0;
   metrics.contextLimit = conv?.context?.limit ?? 0;
-  metrics.contextSystem = conv?.context?.systemTokens ?? 0;
-  metrics.contextTools = conv?.context?.toolTokens ?? 0;
+  metrics.contextSystem = split.system;
+  metrics.contextTools = split.tools;
 }
 
-function applyMetrics ( data: MetricsDto ): void
+function applyMetrics ( data: MetricsDto, conv?: Conversation ): void
 {
+  const split = contextSplit( conv, data.context );
   metrics.durationMs = data.durationMs ?? 0;
   metrics.tokensPerSec = Math.round( data.tokensPerSec ?? 0 );
   metrics.sessionCost = data.cost ?? data.usage?.cost ?? 0;
   metrics.costAvailable = !!data.costAvailable;
   metrics.contextUsed = data.context?.used ?? 0;
   metrics.contextLimit = data.context?.limit ?? 0;
-  metrics.contextSystem = data.context?.systemTokens ?? 0;
-  metrics.contextTools = data.context?.toolTokens ?? 0;
+  metrics.contextSystem = split.system;
+  metrics.contextTools = split.tools;
 }
 
 function pushLocalError ( conv: Conversation, text: string ): void
@@ -1043,7 +1077,7 @@ function handleEvent ( event: SofiaEvent ): void
       conv.usage = data.usage;
       conv.context = data.context;
       if ( data.lastTurnMs !== undefined ) conv.lastTurnMs = data.lastTurnMs;
-      if ( conv.id === state.activeConversationId ) applyMetrics( data );
+      if ( conv.id === state.activeConversationId ) applyMetrics( data, conv );
       break;
     }
     case 'session.prompt_progress': {

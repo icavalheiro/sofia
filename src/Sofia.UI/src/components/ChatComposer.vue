@@ -1776,7 +1776,7 @@ watch(() => state.activeConversationId, () => nextTick(autoResize))
 .ctx-bar {
   display: inline-flex;
   align-items: stretch;
-  width: 120px;
+  width: 60px;
   height: 4px;
   border-radius: 999px;
   background: var(--sofia-surface-3);

@@ -1038,7 +1038,11 @@ public sealed class SessionRun : IToolHost
         }
 
         Session.Usage.Add(usage);
-        Session.Context = new ContextInfo { Used = (int)Math.Min(int.MaxValue, usage.Input + usage.Output), Limit = model.ContextLength };
+        // Only `Used`/`Limit` change per step: `SystemTokens`/`ToolTokens` describe the frozen prefix, which lives
+        // for the whole conversation, so they must survive here. Replacing the record used to zero them and the
+        // composer meter collapsed into a single "context" segment after the first reply.
+        Session.Context.Used = (int)Math.Min(int.MaxValue, usage.Input + usage.Output);
+        Session.Context.Limit = model.ContextLength;
         var streamSeconds = firstToken is null ? 0 : (stepClock.Elapsed - firstToken.Value).TotalSeconds;
         var tps = reportedTps ?? (streamSeconds > 0 ? usage.Output / streamSeconds : 0);
         _s.Store.UpdateMessage(Session, assistant);
