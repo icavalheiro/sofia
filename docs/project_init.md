@@ -585,6 +585,24 @@ for the agent. A remote client only sees the chat screenshots.
   debug port is an unauthenticated local control surface, bound to `127.0.0.1` and one
   port per session.
 
+## Native windows (`Tools/ScreenTool.cs`, `Infrastructure/WindowCapture.cs`)
+
+- **List and capture:** `screen` with `action: "list"` enumerates visible top-level windows (id,
+  pid, process, title, bounds) through `EnumWindows`; `action: "capture"` re-resolves the id,
+  restores and foregrounds the window, then copies its clipped rectangle from the screen DC with
+  `BitBlt` and returns a PNG through `ToolResult.Images` (the same attachment path as browser
+  screenshots). Foreground-then-crop is deliberate: `PrintWindow` yields black pixels for
+  GPU-composed windows such as Chrome.
+- **Platforms:** Windows only for now. `WindowCapture.Create()` returns an unsupported adapter
+  elsewhere so the tool answers with a clear limitation instead of failing in P/Invoke; macOS
+  (`CGWindowList`) and Linux (X11/EWMH, Wayland portals) need their own adapters. The PNG encoder
+  is built on `ZLibStream`, so no GDI+/ImageSharp package is needed.
+- **Privacy:** capturing a window steals focus and can expose private content. `ToolKind.Screen`
+  asks through a permission card for every window in every mode, including `full`; "Always allow
+  this window" stores `win:<hwnd>:<pid>` in `Session.AllowedWindows` (a tool-level `screen` grant
+  never bypasses it), and grants survive session restarts but not new sessions. The pid guards
+  against a recycled HWND capturing a different process.
+
 ## Knowledge notes (`Agent/KnowledgeService.cs`)
 
 Learning loop. When a top-level run ends without error or abort,

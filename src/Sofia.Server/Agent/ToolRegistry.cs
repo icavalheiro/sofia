@@ -16,7 +16,7 @@ namespace Sofia.Server.Agent;
 /// <summary>Builds the tool set for an agent in a workspace.</summary>
 public sealed class ToolRegistry(
     SofiaDb db, SofiaOptions options, McpManager mcp, SkillService skills, CommandService commands, AgentCatalog agents,
-    IHttpClientFactory httpFactory, IServer server, BrowserService browser, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search,
+    IHttpClientFactory httpFactory, IServer server, BrowserService browser, IWindowCapture windows, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search,
     IdeStateStore ide, Godot.GodotEngine godot, Godot.GodotBridge godotBridge, Godot.GodotBridgeInstaller godotInstaller)
 {
     private readonly ISessionSearch _search = search;
@@ -46,6 +46,7 @@ public sealed class ToolRegistry(
                 "web_fetch" => new WebFetchTool(httpFactory),
                 "web_search" => new WebSearchTool(httpFactory),
                 "browser" => new BrowserTool(browser, SaveImage),
+                "screen" => new ScreenTool(windows, SaveImage),
                 "processes" => new ProcessesTool(processes, shell),
                 "godot" => new GodotTool(godot),
                 "godot_editor" => new GodotEditorTool(godot, godotBridge, godotInstaller),

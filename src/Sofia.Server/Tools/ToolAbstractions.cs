@@ -18,6 +18,8 @@ public enum ToolKind
     Network,
     /// <summary>Drives the conversation's browser window (can click, type and submit on real sites); asks for approval like writes do.</summary>
     Browser,
+    /// <summary>Captures native OS windows; always asks for approval for the specific window, even in full mode.</summary>
+    Screen,
     /// <summary>Talks to the user.</summary>
     Interactive,
     /// <summary>Spawns subagents.</summary>

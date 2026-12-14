@@ -874,7 +874,7 @@ export const LANGUAGES: Language[] = [
 
 // --- Permission choice mapping ------------------------------------------------
 
-/** Choices on permission cards (the server always sends these three). */
+/** Fallback choices; the server sends three on every card (window capture uses "Always allow this window"). */
 export const LIVE_PERMISSION_CHOICES = [ 'Allow once', 'Allow for this session', 'Deny' ];
 
 /** Maps a card choice to the server decision. */

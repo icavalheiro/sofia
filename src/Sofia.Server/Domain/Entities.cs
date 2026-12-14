@@ -130,6 +130,8 @@ public sealed class Session
 
     /// <summary>Tools the user allowed "for this session".</summary>
     [JsonIgnore] public List<string> AllowedTools { get; set; } = [];
+    /// <summary>Native window keys the user allowed to capture "for this session" (e.g. <c>win:1234:5678</c>).</summary>
+    [JsonIgnore] public List<string> AllowedWindows { get; set; } = [];
 
     public static class Defaults
     {

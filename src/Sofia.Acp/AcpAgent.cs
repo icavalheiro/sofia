@@ -382,11 +382,12 @@ public sealed class AcpAgent
 
     private async Task HandlePermissionAsync(string sessionId, PermissionCardDto card)
     {
+        // Window-capture cards rename the "always" option; keep the ACP ids stable while showing the server's label.
         var options = new JsonArray
         {
-            new JsonObject { ["optionId"] = "allow_once", ["name"] = "Allow once", ["kind"] = "allow_once" },
-            new JsonObject { ["optionId"] = "allow_always", ["name"] = "Allow for this session", ["kind"] = "allow_always" },
-            new JsonObject { ["optionId"] = "reject_once", ["name"] = "Deny", ["kind"] = "reject_once" },
+            new JsonObject { ["optionId"] = "allow_once", ["name"] = Choice(card, 0, "Allow once"), ["kind"] = "allow_once" },
+            new JsonObject { ["optionId"] = "allow_always", ["name"] = Choice(card, 1, "Allow for this session"), ["kind"] = "allow_always" },
+            new JsonObject { ["optionId"] = "reject_once", ["name"] = Choice(card, 2, "Deny"), ["kind"] = "reject_once" },
         };
         JsonNode? resp = null;
         try
@@ -409,6 +410,9 @@ public sealed class AcpAgent
         };
         try { await _client.ReplyPermissionAsync(sessionId, card.RequestId, decision, CancellationToken.None); } catch { }
     }
+
+    private static string Choice(PermissionCardDto card, int index, string fallback) =>
+        card.Choices.Count > index ? card.Choices[index] : fallback;
 
     private async Task HandleQuestionAsync(string sessionId, QuestionCardDto q)
     {

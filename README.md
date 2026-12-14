@@ -89,7 +89,10 @@ experimental. Chrome 136+ cannot be remote-debugged on your daily-driver profile
 so Sofia always uses its own. With no display (Docker, CI) or
 `SOFIA_BROWSER_HEADLESS=1` the browser runs headless — the agent keeps working
 through snapshots and screenshots, and only then may Playwright download its own
-Chromium if no browser is installed at all.
+Chromium if no browser is installed at all. On Windows, the `screen` tool can also list native
+OS windows and screenshot one; capturing brings the window to the front and asks your approval
+for that specific window (remembered for the session). macOS and Linux window capture are not
+implemented yet.
 
 Unsigned builds: on Windows, SmartScreen may warn ("More info" → "Run anyway").
 On macOS, if Gatekeeper blocks it run

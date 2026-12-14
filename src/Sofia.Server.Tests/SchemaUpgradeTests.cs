@@ -22,22 +22,22 @@ public class SchemaUpgradeTests : IDisposable
         db.SaveConfig(new ServerConfig { DefaultModel = "keep/me", MaxToolOutput = 12_345 });
     }
 
-    private static void DropColumn(string path, string column)
+    private static void DropColumn(string path, string column, string table = "server_config")
     {
         SqliteConnection.ClearAllPools();
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = $"ALTER TABLE server_config DROP COLUMN \"{column}\"";
+        command.CommandText = $"ALTER TABLE {table} DROP COLUMN \"{column}\"";
         command.ExecuteNonQuery();
     }
 
-    private static (bool NotNull, string? Default) ColumnInfo(string path, string column)
+    private static (bool NotNull, string? Default) ColumnInfo(string path, string column, string table = "server_config")
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT \"notnull\", dflt_value FROM pragma_table_info('server_config') WHERE name = @name";
+        command.CommandText = $"SELECT \"notnull\", dflt_value FROM pragma_table_info('{table}') WHERE name = @name";
         var parameter = command.CreateParameter();
         parameter.ParameterName = "@name";
         parameter.Value = column;
@@ -78,6 +78,22 @@ public class SchemaUpgradeTests : IDisposable
         Assert.True(notNull);
         Assert.Equal("1", defaultValue);
         Assert.Equal("'[]'", ColumnInfo(DbPath, "DisabledModels").Default);
+    }
+
+    [Fact]
+    public void AddsAllowedWindowsToSessionsWrittenByAnOlderRelease()
+    {
+        using (var db = new SofiaDb(DbPath))
+            db.Sessions.Insert(new Session { Id = "s1", WorkspaceId = "ws1" });
+        DropColumn(DbPath, "AllowedWindows", "sessions");
+
+        using (var db = new SofiaDb(DbPath))
+        {
+            var session = db.Sessions.FindById("s1");
+            Assert.NotNull(session);
+            Assert.Empty(session.AllowedWindows);
+        }
+        Assert.Equal("'[]'", ColumnInfo(DbPath, "AllowedWindows", "sessions").Default);
     }
 
     public void Dispose()

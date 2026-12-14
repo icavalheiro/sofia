@@ -63,6 +63,7 @@ public sealed class SofiaDbContext(DbContextOptions<SofiaDbContext> options) : D
             e.Property(x => x.PromptFacts).HasJsonColumn();
             e.Property(x => x.SubContextFiles).HasJsonColumn();
             e.Property(x => x.AllowedTools).HasJsonColumn();
+            e.Property(x => x.AllowedWindows).HasJsonColumn();
             // Computed/transient state: recomputed on load, never stored.
             e.Ignore(x => x.SandboxEffective);
             e.Ignore(x => x.Queued);

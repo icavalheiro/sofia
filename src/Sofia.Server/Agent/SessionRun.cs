@@ -82,7 +82,9 @@ public sealed class SessionRun : IToolHost
     private readonly object _gate = new();
     private readonly Queue<PendingPrompt> _steer = new();
     private readonly Queue<PendingPrompt> _followUps = new();
-    private readonly ConcurrentDictionary<string, (TaskCompletionSource<string> Tcs, Message Card)> _permissions = new();
+    private readonly ConcurrentDictionary<string, PendingPermission> _permissions = new();
+    /// <summary>A permission card plus the resource it grants, when the grant is scoped to one native window.</summary>
+    private sealed record PendingPermission(TaskCompletionSource<string> Tcs, Message Card, string? ResourceKey);
     private readonly ConcurrentDictionary<string, (TaskCompletionSource<List<string>> Tcs, Message Card)> _questions = new();
     private readonly ConcurrentDictionary<string, (SubagentInfo Info, SessionRun Run, TaskCompletionSource<string?> Completion)> _subagentRuns = new();
     /// <summary>Clock of the request in flight: start → end, minus the time the user spent answering.</summary>
@@ -1407,6 +1409,19 @@ public sealed class SessionRun : IToolHost
     {
         var mode = Session.Agent == "plan" ? "plan" : Session.PermissionMode;
         var unsandboxed = Args.Bool(args, "unsandboxed");
+        // Native window capture is privacy-sensitive: every mode, including full, asks for the specific window.
+        if (tool.Kind == ToolKind.Screen)
+        {
+            BeginUserWait();
+            try
+            {
+                return await Root.RequestPermissionAsync(tool, call, args, ct, ScreenTool.WindowKey(args));
+            }
+            finally
+            {
+                EndUserWait();
+            }
+        }
         if (mode is "read-only" or "plan" && tool.Kind is ToolKind.Write or ToolKind.Execute)
             return $"Blocked: the session is in '{mode}' mode, which does not allow `{tool.Name}`. Describe the change instead, or ask the user to switch the permission mode.";
         // Escalation: running a command outside the sandbox always needs a one-time card, even in full mode.
@@ -1463,7 +1478,7 @@ public sealed class SessionRun : IToolHost
             },
         });
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _permissions[requestId] = (tcs, card);
+        _permissions[requestId] = new PendingPermission(tcs, card, null);
         RefreshStatus();
         string decision;
         try
@@ -1480,13 +1495,30 @@ public sealed class SessionRun : IToolHost
         return decision == "reject" ? $"The user denied permission to run `{tool.Name}` unsandboxed." : null;
     }
 
-    private async Task<string?> RequestPermissionAsync(ITool tool, ToolCall call, JsonObject args, CancellationToken ct)
+    /// <summary>
+    /// Asks for approval before a tool runs. A <paramref name="resourceKey"/> scopes a "for this session" grant to
+    /// one native window; a tool-level grant (AllowedTools) deliberately never covers a resource-scoped request.
+    /// </summary>
+    private async Task<string?> RequestPermissionAsync(ITool tool, ToolCall call, JsonObject args, CancellationToken ct, string? resourceKey = null)
     {
-        lock (Session.AllowedTools)
+        if (resourceKey is not null)
         {
-            if (Session.AllowedTools.Contains(tool.Name)) return null;
+            lock (Session.AllowedWindows)
+            {
+                if (Session.AllowedWindows.Contains(resourceKey)) return null;
+            }
+        }
+        else
+        {
+            lock (Session.AllowedTools)
+            {
+                if (Session.AllowedTools.Contains(tool.Name)) return null;
+            }
         }
         var requestId = Ids.New("per");
+        List<string> choices = resourceKey is not null
+            ? ["Allow once", "Always allow this window", "Deny"]
+            : [.. PermissionChoices];
         var card = _s.Store.AddMessage(Session, new Message
         {
             Role = "assistant",
@@ -1497,12 +1529,12 @@ public sealed class SessionRun : IToolHost
             {
                 Tool = tool.Name,
                 Description = DescribeCall(tool, call, args),
-                Choices = [.. PermissionChoices],
+                Choices = choices,
                 RequestId = requestId,
             },
         });
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _permissions[requestId] = (tcs, card);
+        _permissions[requestId] = new PendingPermission(tcs, card, resourceKey);
         RefreshStatus();
         string decision;
         try
@@ -1516,7 +1548,9 @@ public sealed class SessionRun : IToolHost
             if (SettleCard(card)) _s.Store.UpdateMessage(Session, card);
             RefreshStatus();
         }
-        return decision == "reject" ? $"The user denied permission to run `{tool.Name}`. Do not retry it; ask how to proceed or choose another approach." : null;
+        if (decision != "reject") return null;
+        var what = resourceKey is not null ? "capture that window" : $"run `{tool.Name}`";
+        return $"The user denied permission to {what}. Do not retry it; ask how to proceed or choose another approach.";
     }
 
     private static string DescribeCall(ITool tool, ToolCall call, JsonObject args) => tool.Kind switch
@@ -1527,6 +1561,9 @@ public sealed class SessionRun : IToolHost
         ToolKind.Write when tool.Name == "apply_patch" => call.Summary.Length > 0 ? $"Apply patch ({call.Summary})" : "Apply patch",
         ToolKind.Write => $"Write {call.Summary}",
         ToolKind.Browser => $"Browser: {call.Summary}",
+        ToolKind.Screen => Args.Optional(args, "action") == "list"
+            ? "List native OS windows (titles and positions, no pixels)"
+            : $"Capture window: {Args.Optional(args, "title", "id", "pid") ?? "unknown"} — the window will be brought to the foreground",
         _ => $"{tool.Name} {Text.FirstLine(args.ToJsonString(), 200)}",
     };
 
@@ -1540,19 +1577,37 @@ public sealed class SessionRun : IToolHost
         lock (card)
         {
             if (card.Permission is { } p)
-                p.Resolved = decision == "always" ? PermissionChoices[1] : decision == "reject" ? PermissionChoices[2] : PermissionChoices[0];
+                p.Resolved = PermissionLabel(p, decision);
         }
         _s.Store.UpdateMessage(Session, card);
-        if (decision == "always" && card.Permission is { } perm)
+        if (decision == "always")
         {
-            lock (Session.AllowedTools)
+            // A window-scoped card grants only that window; a regular card grants the tool for the session.
+            if (pending.ResourceKey is { Length: > 0 } windowKey)
             {
-                if (!Session.AllowedTools.Contains(perm.Tool)) Session.AllowedTools.Add(perm.Tool);
+                lock (Session.AllowedWindows)
+                {
+                    if (!Session.AllowedWindows.Contains(windowKey)) Session.AllowedWindows.Add(windowKey);
+                }
+            }
+            else if (card.Permission is { } perm)
+            {
+                lock (Session.AllowedTools)
+                {
+                    if (!Session.AllowedTools.Contains(perm.Tool)) Session.AllowedTools.Add(perm.Tool);
+                }
             }
             _s.Store.SaveSession(Session, publish: false);
         }
         pending.Tcs.TrySetResult(decision);
         return true;
+    }
+
+    /// <summary>Shows the label the user actually clicked, which differs for per-window cards.</summary>
+    private static string PermissionLabel(PermissionCard card, string decision)
+    {
+        var index = decision == "always" ? 1 : decision == "reject" ? 2 : 0;
+        return card.Choices.Count > index ? card.Choices[index] : PermissionChoices[index];
     }
 
     private static string NormalizePermissionDecision(string decision)

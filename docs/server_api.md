@@ -212,14 +212,18 @@ interface MetricsDto {
 }
 ```
 
-Permission choices are always `['Allow once', 'Allow for this session', 'Deny']`.
+Permission cards carry three choices. They are `['Allow once', 'Allow for this session', 'Deny']`,
+except native window capture, whose cards use
+`['Allow once', 'Always allow this window', 'Deny']`: the second choice grants that one window
+for the session (`Session.AllowedWindows`), not the whole tool.
 
 Permission modes: `read-only` and `plan` block every write/command; `ask` prompts for writes,
 commands, the browser and MCP tools; `workspace` allows reads, writes, commands, web tools and
 the browser without prompting **inside the workspace folder** and asks for any file tool path
 that resolves outside it (a chat workspace has no folder, so it behaves like `ask`); `full`
 never asks. `browser` asks in every mode but `full` and `workspace`, and MCP tools ask in every
-mode but `full`.
+mode but `full`. `screen` (native windows) asks for **each window in every mode, including `full`**;
+an approved window is remembered in that session only.
 
 The `question` tool attaches its `question` / `questionSet` card to the assistant
 message that made the call, so the prompt renders inside that reply (next to its

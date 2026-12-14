@@ -130,6 +130,7 @@ public sealed class SessionStore(SofiaDb db, IEventBus bus, ProviderService prov
         var branch = CreateSession(workspace, $"{source.Title} (branch)", source);
         branch.ActiveSkills = [.. source.ActiveSkills];
         branch.AllowedTools = [.. source.AllowedTools];
+        branch.AllowedWindows = [.. source.AllowedWindows];
         // The frozen prefix is conversation-level: a branch runs on the same agent/model/tool set, so it pays for the
         // same system prompt + tool schemas. Carry the split over and floor `Used` at that prefix so the meter is
         // truthful before the first request recomputes it (the next run rewrites both).

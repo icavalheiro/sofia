@@ -82,6 +82,7 @@ builder.Services.AddSingleton<PairingService>();
 builder.Services.AddSingleton<McpManager>();
 builder.Services.AddSingleton<LspManager>();
 builder.Services.AddSingleton<BrowserService>();
+builder.Services.AddSingleton<IWindowCapture>(WindowCapture.Create());
 builder.Services.AddSingleton<ProcessManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProcessManager>());
 builder.Services.AddSingleton<IEventHandler, ProcessCleanupHandler>();
