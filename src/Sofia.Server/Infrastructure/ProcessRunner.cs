@@ -114,8 +114,8 @@ public static class ProcessRunner
         {
             process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         }
-        // Rewriting backends return a not-yet-started process; launching backends already started theirs.
-        try { process.Start(); } catch (InvalidOperationException) { /* already started */ }
+        // Sandbox backends only configure StartInfo; this method starts the process exactly once (below), after
+        // wiring the output handlers. Starting it earlier as well launched every command twice in parallel.
         using var _processDispose = process;
         var output = new StringBuilder();
         var gate = new object();

@@ -66,6 +66,29 @@ public class ProcessManagerTests
     }
 
     [Fact]
+    public async Task RunShellExecutesTheCommandExactlyOnce()
+    {
+        var dir = Directory.CreateTempSubdirectory("sofia-shell-once-").FullName;
+        try
+        {
+            var log = Path.Combine(dir, "runs.txt");
+            var command = Shell.Name == "PowerShell"
+                ? $"Add-Content -LiteralPath '{log}' 'run'"
+                : $"echo run >> '{log}'";
+            var result = await ProcessRunner.RunShellAsync(Shell, command, dir, TimeSpan.FromSeconds(30),
+                onOutput: null, maxChars: 10_000, CancellationToken.None);
+            Assert.Equal(0, result.ExitCode);
+            // Regression: ProcessRunner.RunAsync started the process twice, so every command ran in two
+            // concurrent copies (racy git add/commit/push, duplicated side effects).
+            Assert.Equal(["run"], File.ReadAllLines(log));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public async Task KillThenClearLeavesAnEmptyList()
     {
         var pm = NewManager();

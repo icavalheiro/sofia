@@ -41,8 +41,8 @@ public interface ISandbox
     SandboxStatus Status { get; }
 
     /// <summary>
-    /// Returns a process whose <see cref="Process.StartInfo"/> carries the sandboxed invocation.
-    /// Rewriting backends return a not-yet-started process; launching backends (Windows) start it themselves.
+    /// Returns a not-yet-started process whose <see cref="Process.StartInfo"/> carries the sandboxed invocation.
+    /// The caller owns starting it exactly once (ProcessRunner.RunAsync attaches the output handlers first).
     /// </summary>
     Process Start(ProcessStartInfo psi, SandboxPolicy policy);
 }
