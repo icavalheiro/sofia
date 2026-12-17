@@ -1498,11 +1498,18 @@ function closeLightbox(): void {
   border-left-color: var(--sofia-primary);
 }
 
+.tool-child-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
 .tool-child {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  margin-top: 0.4rem;
   padding: 0.2rem 0.55rem;
   border: 1px solid var(--sofia-border-strong);
   border-radius: 999px;
@@ -1510,12 +1517,52 @@ function closeLightbox(): void {
   color: var(--sofia-text-muted);
   font-size: 0.7rem;
   font-weight: 600;
+  line-height: 1.4;
   cursor: pointer;
 }
 
 .tool-child:hover {
   border-color: var(--sofia-primary);
   color: var(--sofia-primary);
+}
+
+/* Subagent model tag: compact mono pill so it never runs into the status. */
+.tool-child-model {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--sofia-border);
+  border-radius: 6px;
+  background: var(--sofia-surface-2);
+  color: var(--sofia-text-muted);
+  font-family: 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 0.65rem;
+  line-height: 1.5;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-child-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tool-child-status--bg {
+  color: var(--sofia-info);
+  background: var(--sofia-info-soft);
+}
+
+.tool-child-status--blocking {
+  color: var(--sofia-primary);
+  background: var(--sofia-primary-soft);
 }
 
 /* --- compaction summary ---------------------------------------------------- */
