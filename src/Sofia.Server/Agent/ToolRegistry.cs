@@ -22,7 +22,10 @@ public sealed class ToolRegistry(
     private readonly ISessionSearch _search = search;
     private readonly IEventBus _bus = bus;
     private readonly IdeStateStore _ide = ide;
-    private static readonly HashSet<string> FolderOnly = ["read", "write", "edit", "apply_patch", Agents.ShellToolToken, "grep", "find", "ls", "task", "task:explore", "lsp", "lsp_rename", "ide_state", "ide_open", "godot", "godot_editor"];
+    // Tools rooted in a workspace folder: LSP servers, the editor bridge and Godot project tools have nothing to attach
+    // to in a chat. File, shell, grep/find/ls and subagent tools work in chats too, with the user's home folder (the
+    // workspace root) as their working directory.
+    private static readonly HashSet<string> FolderOnly = ["lsp", "lsp_rename", "ide_state", "ide_open", "godot", "godot_editor"];
 
     public List<ITool> For(AgentDefinition agent, Workspace workspace, string? sessionId = null)
     {

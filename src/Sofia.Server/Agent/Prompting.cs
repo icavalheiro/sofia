@@ -110,7 +110,10 @@ public static class SystemPromptBuilder
         }
 
         sb.AppendLine().AppendLine("<guidelines>");
-        if (folder)
+        // Chats get the file/shell tools too (rooted at the user's home folder), so the coding guidelines follow the
+        // tool set as well as the workspace kind.
+        var fileTools = tools.Any(t => t.Name is "read" or "write" or "edit" or "apply_patch" or Agents.ShellToolToken);
+        if (folder || fileTools)
         {
             sb.AppendLine("- Explore with grep/find/ls before reading; read files before editing them.");
             sb.AppendLine("- Use edit for precise changes (oldText must match the file exactly); use write only for new files or full rewrites.");
@@ -151,7 +154,8 @@ public static class SystemPromptBuilder
         }
         else if (session.PermissionMode == "workspace")
         {
-            sb.AppendLine().AppendLine("<mode>The session has full access inside the workspace folder: file reads and edits, shell commands and web/browser tools run without asking. Paths outside the folder need the user's approval, which the harness asks for automatically — just call the tool and the user decides.</mode>");
+            var where = folder ? "the workspace folder" : "the user's home folder";
+            sb.AppendLine().AppendLine($"<mode>The session has full access inside {where}: file reads and edits, shell commands and web/browser tools run without asking. Paths outside it need the user's approval, which the harness asks for automatically — just call the tool and the user decides.</mode>");
         }
 
         if (!string.IsNullOrWhiteSpace(overrides.Append)) sb.AppendLine().AppendLine(overrides.Append.Trim());
@@ -196,14 +200,14 @@ public static class SystemPromptBuilder
         }
 
         sb.AppendLine().AppendLine("<environment>");
-        if (folder)
+        if (folder || fileTools)
         {
-            sb.AppendLine($"Working directory: {workspace.Path.Replace('\\', '/')}");
+            sb.AppendLine($"Working directory: {workspace.Root.Replace('\\', '/')}");
             if (!string.IsNullOrEmpty(branch)) sb.AppendLine($"Git branch: {branch}");
         }
         sb.AppendLine($"Platform: {(OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux")}");
-        if (folder) sb.AppendLine($"Shell: {shell.Name}");
-        if (sandbox is not null) sb.AppendLine($"Sandbox: commands run in an OS sandbox (writes only inside the workspace and temp; network {(sandbox.AllowNetwork ? "on" : "off")}).");
+        if (folder || fileTools) sb.AppendLine($"Shell: {shell.Name}");
+        if (sandbox is not null) sb.AppendLine($"Sandbox: commands run in an OS sandbox (writes only inside the working folder and temp; network {(sandbox.AllowNetwork ? "on" : "off")}).");
         sb.AppendLine($"Date: {DateTime.Now:yyyy-MM-dd dddd}");
         sb.AppendLine("</environment>");
 
@@ -277,7 +281,7 @@ public static class ContextUpdates
     {
         "plan" => "- " + Agents.Get("plan").Addendum,
         "read-only" => "- The session is now read-only: tools that modify files or run commands are blocked. Explain what you would change instead.",
-        "workspace" => "- The session now has full access inside the workspace folder: reads, edits, shell commands and web/browser tools run without asking. Paths outside the folder still need the user's approval.",
+        "workspace" => "- The session now has full access inside the workspace root (the workspace folder, or your home folder in a chat): reads, edits, shell commands and web/browser tools run without asking. Paths outside it still need the user's approval.",
         _ => "- The session is no longer in plan or read-only mode; normal permissions apply.",
     };
 

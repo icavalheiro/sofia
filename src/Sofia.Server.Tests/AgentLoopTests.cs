@@ -62,14 +62,22 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
         // done, so the script stays deterministic however many turns the test runs.
         if (body.Contains("PREFIXALPHA", StringComparison.Ordinal) || body.Contains("PREFIXBETA", StringComparison.Ordinal))
             return Sse(CountOf(body, "Saved workspace note") < CountOf(body, "\"role\":\"user\"") ? NotesSaveScript : NotesSaveAnswer);
-        if (body.Contains("OUTSIDEWRITE", StringComparison.Ordinal) || body.Contains("OUTSIDEREAD", StringComparison.Ordinal) || body.Contains("CHATBROWSER", StringComparison.Ordinal))
+        if (body.Contains("TMPWRITE", StringComparison.Ordinal))
         {
-            // Workspace-mode tests: one file tool call whose target sits outside the workspace folder (or, for a chat
-            // workspace with no folder, a browser call that asks exactly like it does in `ask` mode).
+            // Chat tests: write to a test-chosen absolute path (the text after the marker in the user message).
+            if (body.Contains("\"role\":\"tool\"", StringComparison.Ordinal)) return Sse(TextAnswerScript);
+            var path = (LastMessageText(body) ?? "").Split('\n')[0].Replace("TMPWRITE", "", StringComparison.Ordinal).Trim();
+            var arguments = JsonSerializer.Serialize(new Dictionary<string, string> { ["path"] = path, ["content"] = "hi\n" });
+            return Sse(WriteScript("call_tw1", arguments));
+        }
+        if (body.Contains("OUTSIDEWRITE", StringComparison.Ordinal) || body.Contains("OUTSIDEREAD", StringComparison.Ordinal) || body.Contains("CHATLS", StringComparison.Ordinal))
+        {
+            // Workspace-mode tests: one file tool call whose target sits outside the workspace root (or, for a chat
+            // workspace, a listing of its home folder).
             if (body.Contains("\"role\":\"tool\"", StringComparison.Ordinal)) return Sse(TextAnswerScript);
             return Sse(body.Contains("OUTSIDEWRITE", StringComparison.Ordinal) ? OutsideWriteScript
                 : body.Contains("OUTSIDEREAD", StringComparison.Ordinal) ? OutsideReadScript
-                : ChatBrowserScript);
+                : ChatLsScript);
         }
         if (body.Contains("future sessions should know", StringComparison.Ordinal))
         {
@@ -144,11 +152,19 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
         """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
     ];
 
-    /// <summary>First step asks the browser for a snapshot; in a chat workspace it must ask before running.</summary>
-    private static string[] ChatBrowserScript =>
+    /// <summary>First step lists the working directory — for a chat workspace, the user's home folder.</summary>
+    private static string[] ChatLsScript =>
     [
-        """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_b1","function":{"name":"browser","arguments":""}}]}}]}""",
-        """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"action\":\"snapshot\"}"}}]}}]}""",
+        """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_l1","function":{"name":"ls","arguments":""}}]}}]}""",
+        """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\".\"}"}}]}}]}""",
+        """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+    ];
+
+    /// <summary>One write tool call whose arguments object is <paramref name="arguments"/> (JSON text).</summary>
+    private static string[] WriteScript(string id, string arguments) =>
+    [
+        """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"CALLID","function":{"name":"write","arguments":""}}]}}]}""".Replace("CALLID", id),
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":" + JsonSerializer.Serialize(arguments) + "}}]}}]}",
         """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
     ];
 

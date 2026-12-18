@@ -264,11 +264,13 @@ public static class SessionEndpoints
             var (_, workspace) = agents.Load(id);
             var ids = new List<string> { id };
             ids.AddRange(Descendants(db, id));
-            var diffs = ids.SelectMany(sid => changes.SessionDiff(sid, workspace.Path))
+            // The workspace root: the folder, or the user's home folder for a chat (edits there show home-relative).
+            var root = workspace.Root;
+            var diffs = ids.SelectMany(sid => changes.SessionDiff(sid, root))
                 .GroupBy(d => d.File).Select(g => g.Last()).ToList();
             // Files Git ignores are not workspace changes — the panel lists what a commit could carry. Snapshots are
-            // kept, so reverting a message still restores those files.
-            var paths = diffs.Select(d => Absolute(workspace.Path, d.File)).ToList();
+            // kept, so reverting a message still restores those files. A chat has no folder, so git is never asked.
+            var paths = diffs.Select(d => Absolute(root, d.File)).ToList();
             var ignored = await git.IgnoredAsync(workspace.Path, paths, ct);
             return Results.Ok(diffs.Where((_, index) => !ignored.Contains(paths[index])).ToList());
         });

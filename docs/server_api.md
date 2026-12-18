@@ -219,8 +219,9 @@ for the session (`Session.AllowedWindows`), not the whole tool.
 
 Permission modes: `read-only` and `plan` block every write/command; `ask` prompts for writes,
 commands, the browser and MCP tools; `workspace` allows reads, writes, commands, web tools and
-the browser without prompting **inside the workspace folder** and asks for any file tool path
-that resolves outside it (a chat workspace has no folder, so it behaves like `ask`); `full`
+the browser without prompting **inside the workspace root** — the workspace folder, or the
+user's home folder for a chat workspace (a chat has no folder of its own, and its file/shell
+tools work in the home folder) — and asks for any file tool path that resolves outside it; `full`
 never asks. `browser` asks in every mode but `full` and `workspace`, and MCP tools ask in every
 mode but `full`. `screen` (native windows) asks for **each window in every mode, including `full`**;
 an approved window is remembered in that session only.

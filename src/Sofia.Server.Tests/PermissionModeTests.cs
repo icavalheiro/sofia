@@ -6,14 +6,16 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Sofia.Server.Agent;
+using Sofia.Server.Domain;
 using Sofia.Server.Infrastructure;
 using Sofia.Server.Tools;
 
 namespace Sofia.Server.Tests;
 
 /// <summary>
-/// The `workspace` permission mode: everything inside the folder runs without a card, a path that resolves outside
-/// it asks, MCP tools still ask, and a chat workspace (no folder) behaves exactly like `ask`.
+/// The `workspace` permission mode: everything inside the workspace root (the folder, or the user's home folder for a
+/// chat workspace) runs without a card, a path that resolves outside it asks, MCP tools still ask, and chats get the
+/// file/shell tools rooted at the home folder.
 /// </summary>
 public class PermissionModeTests : IDisposable
 {
@@ -125,17 +127,113 @@ public class PermissionModeTests : IDisposable
     }
 
     [Fact]
-    public async Task AChatWorkspaceFallsBackToAsk()
+    public void WorkspaceRootIsTheFolderOrTheChatHomeFolder()
+    {
+        var folder = new Workspace { Id = "ws_folder", Kind = "folder", Path = _project };
+        var chat = new Workspace { Id = "ws_chat", Kind = "chat" };
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        Assert.Equal(_project, folder.Root);
+        Assert.Equal(home, chat.Root);
+        if (string.IsNullOrEmpty(home)) return;
+
+        // A chat's boundary is its home folder: a relative path inside stays inside, `..` leaves it.
+        var write = new WriteTool();
+        Assert.False(SessionRun.LeavesWorkspace(write, Args.Parse("""{"path":"Documents/a.txt","content":"x"}"""), home, home));
+        Assert.True(SessionRun.LeavesWorkspace(write, Args.Parse("""{"path":"../a.txt","content":"x"}"""), home, home));
+    }
+
+    [Fact]
+    public async Task ChatWorkspacesGetFileAndShellToolsButNotFolderTools()
+    {
+        var http = _factory.CreateClient();
+        await http.GetAsync("/api/health");
+        var registry = _factory.Services.GetRequiredService<ToolRegistry>();
+        var chat = new Workspace { Id = "ws_chat", Name = "Chat", Kind = "chat" };
+
+        var names = registry.For(Agents.Get("build"), chat).Select(t => t.Name).ToHashSet();
+
+        foreach (var expected in new[] { "read", "write", "edit", "apply_patch", "grep", "find", "ls", "task" })
+            Assert.Contains(expected, names);
+        Assert.Contains(names, name => name is "bash" or "powershell");
+        foreach (var folderOnly in new[] { "lsp", "lsp_rename", "ide_state", "ide_open", "godot", "godot_editor" })
+            Assert.DoesNotContain(folderOnly, names);
+    }
+
+    [Fact]
+    public async Task AChatWithWorkspaceModeRunsInsideHomeWithoutAsking()
     {
         var (http, sessionId, modelId) = await NewSession(Folder: false);
 
-        // No folder means no boundary: the same browser call that is free in a folder workspace asks here.
-        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "CHATBROWSER look", modelId, permissionMode = "workspace" });
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "CHATLS list", modelId, permissionMode = "workspace" });
+
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle" && s.GetProperty("messages").EnumerateArray().Any(m => m.TryGetProperty("text", out var t) && t.GetString() == "Done"));
+
+        Assert.DoesNotContain(session.GetProperty("messages").EnumerateArray(), m => m.TryGetProperty("permission", out _));
+        Assert.Equal("success", LastToolCall(session).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task AChatWithWorkspaceModeAsksOutsideHome()
+    {
+        var outside = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "..", "outside.txt");
+        var existedBefore = File.Exists(outside);
+        var (http, sessionId, modelId) = await NewSession(Folder: false);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "OUTSIDEWRITE leak", modelId, permissionMode = "workspace" });
 
         var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "permission");
-        await Deny(http, session, "browser", "snapshot");
+        await Deny(http, session, "write", "outside.txt");
+
         session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
         Assert.Equal("error", LastToolCall(session).GetProperty("status").GetString());
+        Assert.Equal(existedBefore, File.Exists(outside));
+    }
+
+    [Fact]
+    public async Task AChatWithWorkspaceModeAsksToReadOutsideHome()
+    {
+        var (http, sessionId, modelId) = await NewSession(Folder: false);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "OUTSIDEREAD look", modelId, permissionMode = "workspace" });
+
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "permission");
+        await Deny(http, session, "read", "secret.txt");
+
+        session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
+        Assert.Equal("error", LastToolCall(session).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task AChatWithAskModeAsksForWrites()
+    {
+        var (http, sessionId, modelId) = await NewSession(Folder: false);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "OUTSIDEWRITE leak", modelId, permissionMode = "ask" });
+
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "permission");
+        await Deny(http, session, "write", "outside.txt");
+        session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
+        Assert.Equal("error", LastToolCall(session).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task AChatWithFullAccessWritesWithoutAskingAndReportsHomeRelativeDiff()
+    {
+        var (http, sessionId, modelId) = await NewSession(Folder: false);
+        var target = Path.Combine(_home, "chat-hello.txt");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = $"TMPWRITE {target}", modelId, permissionMode = "full" });
+
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle" && s.GetProperty("messages").EnumerateArray().Any(m => m.TryGetProperty("text", out var t) && t.GetString() == "Done"));
+        Assert.DoesNotContain(session.GetProperty("messages").EnumerateArray(), m => m.TryGetProperty("permission", out _));
+        Assert.Equal("hi\n", (await File.ReadAllTextAsync(target)).Replace("\r\n", "\n"));
+
+        // The diff endpoint resolves the session's tracked edits against the chat's root (the home folder).
+        var diffs = await http.GetFromJsonAsync<JsonElement>($"/api/sessions/{sessionId}/diff");
+        var entry = diffs.EnumerateArray().Single(d => d.GetProperty("file").GetString() == PathUtil.Relative(home, target));
+        Assert.Equal("added", entry.GetProperty("status").GetString());
     }
 
     [Fact]

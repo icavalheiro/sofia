@@ -827,7 +827,7 @@ export const PERMISSION_MODES: PermissionMode[] = [
   { id: 'read-only', label: 'Read only', description: 'Can read files but never write or run commands.' },
   { id: 'ask', label: 'Ask before edits', description: 'Prompts before any write, edit or command.' },
   { id: 'plan', label: 'Plan', description: 'Researches and proposes a plan without applying changes.' },
-  { id: 'workspace', label: 'Workspace', description: 'Edits files in this workspace, runs commands and browses without asking; anything outside the folder needs approval.' },
+  { id: 'workspace', label: 'Workspace', description: 'Edits files in this workspace (your home folder in a chat), runs commands and browses without asking; anything outside it needs approval.' },
   { id: 'full', label: 'Full access', description: 'Edits files and runs commands without asking.' },
 ];
 

@@ -18,7 +18,8 @@ public sealed record SandboxPolicy(IReadOnlyList<string> WritableRoots, bool All
         if (!enabled) return null;
         if (!SandboxFactory.Create().Status.Available) return null;
         var roots = new List<string>();
-        if (workspace is { IsFolder: true } && !string.IsNullOrEmpty(workspace.Path)) roots.Add(workspace.Path);
+        // The workspace root: the workspace folder, or the user's home folder for a chat workspace.
+        if (workspace is not null && !string.IsNullOrEmpty(workspace.Root)) roots.Add(workspace.Root);
         var temp = Path.GetTempPath();
         if (!roots.Contains(temp, StringComparer.OrdinalIgnoreCase)) roots.Add(temp);
         return new SandboxPolicy(roots, config.SandboxNetwork);

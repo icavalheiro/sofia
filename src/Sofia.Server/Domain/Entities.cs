@@ -34,6 +34,11 @@ public sealed class Workspace
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     [JsonIgnore, BsonIgnore] public bool IsFolder => Kind == "folder" && !string.IsNullOrEmpty(Path);
+    /// <summary>
+    /// The folder sessions work in: the workspace folder, or the user's home folder for a chat workspace (a chat has
+    /// no folder of its own, so its tools, permission boundary and sandbox root default to home).
+    /// </summary>
+    [JsonIgnore, BsonIgnore] public string Root => IsFolder ? Path : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 }
 
 public sealed class Usage

@@ -131,7 +131,7 @@ public sealed class SessionRun : IToolHost
         }
     }
 
-    private string Cwd => Workspace.IsFolder ? Workspace.Path : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private string Cwd => Workspace.Root;
 
     // --- queueing ------------------------------------------------------------
 
@@ -1213,9 +1213,9 @@ public sealed class SessionRun : IToolHost
     }
 
     /// <summary>
-    /// The `workspace` mode's boundary test: true when the call reaches outside the workspace folder, or when its
-    /// target cannot be determined (a write without a parsable path). Read tools that take no path work on the cwd,
-    /// which is the workspace itself.
+    /// The `workspace` mode's boundary test: true when the call reaches outside the workspace root (the folder, or the
+    /// user's home folder in a chat), or when its target cannot be determined (a write without a parsable path). Read
+    /// tools that take no path work on the cwd, which is the root itself.
     /// </summary>
     internal static bool LeavesWorkspace(ITool tool, JsonObject args, string cwd, string workspaceRoot)
     {
@@ -1438,11 +1438,11 @@ public sealed class SessionRun : IToolHost
             }
         }
         if (mode == "full") return null;
-        // 'workspace' frees everything inside the folder (edits, commands, web/browser); only MCP tools and paths
-        // that resolve outside it still ask. A chat workspace has no folder, so it behaves exactly like 'ask'.
-        if (mode == "workspace" && Workspace.IsFolder)
+        // 'workspace' frees everything inside the workspace root (the folder, or the user's home folder in a chat):
+        // edits, commands, web/browser run without asking; only MCP tools and paths that resolve outside it still ask.
+        if (mode == "workspace")
         {
-            var outside = tool.Kind is ToolKind.Read or ToolKind.Write or ToolKind.Browser && LeavesWorkspace(tool, args, Cwd, Workspace.Path);
+            var outside = tool.Kind is ToolKind.Read or ToolKind.Write or ToolKind.Browser && LeavesWorkspace(tool, args, Cwd, Workspace.Root);
             if (tool.Kind != ToolKind.External && !outside) return null;
         }
         else if (tool.Kind is ToolKind.Read or ToolKind.Network or ToolKind.Interactive or ToolKind.Agent)
