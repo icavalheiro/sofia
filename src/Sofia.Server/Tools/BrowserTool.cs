@@ -130,7 +130,7 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                 if (claimed.Pages.Count == 0) await claimed.OpenTabAsync();
                 await claimed.BringToFrontAsync();
                 using var claimScope = await claimed.BeginAgentAsync(ct);
-                return ToolResult.Ok(await DescribeAsync(claimed, $"{Prefix(claimed)}{report}", ctx.Config.MaxToolOutput));
+                return ToolResult.Ok(await DescribeAsync(claimed, $"{Prefix(claimed)}{report} {PageVisibility(await claimed.VisibilityStateAsync())}", ctx.Config.MaxToolOutput));
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
             {
@@ -178,14 +178,14 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
             if (action == "focus")
             {
                 await session.BringToFrontAsync();
-                return ToolResult.Ok($"{Prefix(session)}Brought the browser window to the front.");
+                return ToolResult.Ok($"{Prefix(session)}Brought the browser window to the front. {PageVisibility(await session.VisibilityStateAsync())}");
             }
             if (action == "launch")
             {
                 await session.BringToFrontAsync();
                 return ToolResult.Ok(await DescribeAsync(session,
                     $"{Prefix(session)}Opened the browser window{(session.Headless ? " (headless: no display on this machine)" : "")}. " +
-                    $"Profile: {session.ProfileDir}", ctx.Config.MaxToolOutput));
+                    $"Profile: {session.ProfileDir}. {PageVisibility(await session.VisibilityStateAsync())}", ctx.Config.MaxToolOutput));
             }
             if (action == "screenshot") return await ScreenshotAsync(session, args);
             if (action == "console")
@@ -228,6 +228,15 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
 
     private static string Prefix(BrowserSession session) => $"Browser: {session.EngineId}. ";
     private static string EnginePrefix(BrowserSession? session) => session is null ? "" : Prefix(session);
+
+    /// <summary>The page's visibility, stated in the tool result: a hidden page runs no frames and stalls events.</summary>
+    private static string PageVisibility(string? state) => state switch
+    {
+        "visible" => "Page visibility: visible.",
+        "hidden" => "Page visibility: hidden (document.visibilityState = hidden: the window is minimized or not on a visible desktop; animation frames do not run, so page events and actionability checks stall until it is restored).",
+        null => "Page visibility: unknown.",
+        _ => $"Page visibility: {state}.",
+    };
 
     private async Task<string> RunAsync(BrowserSession session, string action, JsonObject args, string cwd, int maxChars, CancellationToken ct)
     {
@@ -539,6 +548,19 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                    "Check the snapshot for the effect: a covered, hidden or disabled element can swallow it.";
         }
 
+        // A hidden page (the window is minimized) produces no animation frames, so Playwright's stability check would
+        // wait out the whole 15 s timeout. Restore and raise the window first — that is what the agent wants when it
+        // clicks — and only fail fast when the page stays hidden.
+        if (await session.VisibilityStateAsync() == "hidden")
+        {
+            await session.BringToFrontAsync();
+            if (await session.VisibilityStateAsync() == "hidden")
+                throw new ArgumentException(
+                    $"Ref {reference} cannot be clicked because the page is hidden (document.visibilityState = hidden) even after " +
+                    "bringing the browser window to the front: the window is minimized or not on a visible desktop. " +
+                    "Restore the window, then try again.");
+        }
+
         try
         {
             await target.ScrollIntoViewIfNeededAsync();
@@ -588,6 +610,12 @@ public sealed partial class BrowserTool(BrowserService browser, Func<byte[], str
                     throw new ArgumentException(
                         $"{Text.FirstLine(ex.Message, 240)} The element is not visible: the page is hiding it, so there is nothing to click.");
                 default:
+                    // The page can become hidden mid-click (the user minimized the window): name that rather than
+                    // reporting a generic timeout. Let Playwright's exception carry the rest when it is not that.
+                    if (await session.VisibilityStateAsync() == "hidden")
+                        throw new ArgumentException(
+                            $"The click on {reference} timed out because the page is hidden (document.visibilityState = hidden): " +
+                            "the browser window was minimized or left no visible desktop. Restore the window (focus) and try again.", ex);
                     throw;
             }
         }

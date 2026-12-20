@@ -690,10 +690,12 @@ platform install paths (plus `PATH`); `SOFIA_BROWSER_<ID>` (for example
   refuses remote debugging on it, and a running Chrome holds the profile lock). Deleting a
   conversation closes its window and removes its profiles.
 - **Launch**: Chromium gets `--user-data-dir=<profile> --remote-debugging-port=0` plus
-  `--no-first-run --no-default-browser-check --no-service-autorun
-  --disable-features=Translate --remote-allow-origins=*`; Chromium picks the free loopback
-  port itself and writes it into `<profile>/DevToolsActivePort` (an explicit port writes no
-  such file), and Sofia then connects with `ConnectOverCDP(NoDefaults: true)`, so the window
+  `--no-first-run --no-default-browser-check --no-service-autorun --disable-backgrounding-occluded-windows
+  --disable-renderer-backgrounding --disable-background-timer-throttling
+  --disable-features=Translate,CalculateNativeWinOcclusion --remote-allow-origins=*` (a covered window stays
+  visible to the page: Chrome's occlusion tracking would otherwise mark it hidden, no frames, 1 Hz timers);
+  Chromium picks the free loopback port itself and writes it into `<profile>/DevToolsActivePort` (an explicit
+  port writes no such file), and Sofia then connects with `ConnectOverCDP(NoDefaults: true)`, so the window
   carries no Playwright automation flags and uses the default browser context. Firefox is
   opened with `LaunchPersistentContext(Channel: "moz-firefox")`.
 - **Re-attach**: `<profile>/instance.json` (`{ engine, executable, pid, port, sessionId, startedAt }`)

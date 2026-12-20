@@ -459,7 +459,13 @@ for the agent. A remote client only sees the chat screenshots.
   loopback port and writes it into `<profile>/DevToolsActivePort`, and Sofia connects
   with `ConnectOverCDP(NoDefaults: true, IsLocal: true)`, so the window has no
   Playwright automation flags and the session drives `browser.Contexts[0]` (an
-  attached browser cannot create contexts). Firefox uses
+  attached browser cannot create contexts). The window also gets
+  `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding
+  --disable-background-timer-throttling --disable-features=Translate,CalculateNativeWinOcclusion`:
+  without them Chrome's native occlusion tracking marks the agent-driven window
+  hidden as soon as the user's other windows cover it, and a hidden page runs no
+  animation frames (1 Hz timers), stalling Playwright's actionability checks and
+  the page's own transition/close events. Firefox uses
   `LaunchPersistentContext(Channel: "moz-firefox")`, which is launch-only: it cannot
   outlive the server.
 - **Profiles:** `<SOFIA_HOME>/browsers/<sessionId>/<engine>/` per conversation and
@@ -531,7 +537,14 @@ for the agent. A remote client only sees the chat screenshots.
   to improvise) and the result names the blocker; an element that only fails the
   *stability* check is retried as a real forced pointer click. `force` skips the checks
   on request. Every fallback says which mechanism ran, so the agent re-reads the
-  snapshot instead of assuming.
+  snapshot instead of assuming. A hidden page (`document.visibilityState = hidden`,
+  a minimized window) is checked before the click: `ClickAsync` restores and raises
+  the window through `BringToFrontAsync` once, and if the page stays hidden fails at
+  once naming that instead of waiting out 15 s; the timeout path reports a page that
+  became hidden mid-click the same way. `focus` (and `launch`/`attach`) reports the
+  page's visibility, and `WindowFocus.TryForeground` restores and foregrounds the
+  OS window with `AttachThreadInput` + an ALT tap, because Windows refuses
+  `SetForegroundWindow` from a background process (shared with window capture).
 - **Uploads:** the `upload` action (`ref` + `files`, at most 10 files per call, **no size limit** — every
   route hands the browser a path) follows the shape of the field: a real `<input type=file>` (hidden ones
   included) is filled with `Locator.SetInputFilesAsync`, so no OS dialog opens; any other element is

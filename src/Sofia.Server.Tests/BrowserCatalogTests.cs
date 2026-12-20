@@ -115,11 +115,19 @@ public class BrowserCatalogTests
         Assert.DoesNotContain("--headless=new", windowed);
         // No Playwright automation flags: the window must behave like a normal browser.
         Assert.DoesNotContain(windowed, argument => argument.Contains("enable-automation") || argument.Contains("disable-extensions"));
+        // A covered agent-driven window must keep rendering: Chrome's occlusion tracking would hide the page.
+        Assert.Contains("--disable-backgrounding-occluded-windows", windowed);
+        Assert.Contains("--disable-renderer-backgrounding", windowed);
+        Assert.Contains("--disable-background-timer-throttling", windowed);
+        var features = Assert.Single(windowed, argument => argument.StartsWith("--disable-features=", StringComparison.Ordinal));
+        Assert.Contains("Translate", features);
+        Assert.Contains("CalculateNativeWinOcclusion", features);
 
         var headless = BrowserLauncher.ChromiumArguments("/home/u/.sofia/browsers/ses_1/chrome", 9444, headless: true);
         Assert.Contains("--user-data-dir=/home/u/.sofia/browsers/ses_1/chrome", headless);
         Assert.Contains("--remote-debugging-port=9444", headless);
         Assert.Contains("--headless=new", headless);
+        Assert.Contains("--disable-backgrounding-occluded-windows", headless);
     }
 
     [Fact]

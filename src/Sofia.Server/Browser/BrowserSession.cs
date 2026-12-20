@@ -262,6 +262,39 @@ public sealed class BrowserSession : IAsyncDisposable
         {
             throw new InvalidOperationException($"The browser window is not reachable any more: {Text.FirstLine(ex.Message, 200)}", ex);
         }
+        await WaitForVisibleAsync();
+    }
+
+    /// <summary>
+    /// The active page's <c>document.visibilityState</c> ("visible" or "hidden"), or null when the page cannot be
+    /// evaluated (closed, navigating). A hidden page gets no animation frames and 1 Hz timers, so Playwright's
+    /// actionability checks and the page's own transition/close events stall.
+    /// </summary>
+    public async Task<string?> VisibilityStateAsync()
+    {
+        try
+        {
+            return await Page.EvaluateAsync<string>("() => document.visibilityState");
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Waits briefly (bounded to ~1 s) for the active page to report visible after the window was raised or restored,
+    /// returning the last state it saw.
+    /// </summary>
+    public async Task<string?> WaitForVisibleAsync()
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(1);
+        while (true)
+        {
+            var state = await VisibilityStateAsync();
+            if (state is null or "visible" || DateTimeOffset.UtcNow >= deadline) return state;
+            await Task.Delay(50);
+        }
     }
 
     private async Task OnPageClosedAsync(IPage page)

@@ -879,6 +879,122 @@ public class BrowserToolTests
         TryDelete(dataDir);
     }
 
+    /// <summary>
+    /// A windowed Chrome that the user's other windows cover must stay visible to the page: Chrome's native window
+    /// occlusion otherwise marks it hidden (no animation frames, 1 Hz timers), which stalls Playwright's actionability
+    /// checks and the page's own transition/close events (reported 2026-12-20).
+    /// </summary>
+    [Fact]
+    public async Task A_windowed_browser_stays_visible_and_renders_animation_frames()
+    {
+        if (!Enabled || !HasDesktop()) return;
+        var previous = Environment.GetEnvironmentVariable("SOFIA_BROWSER_HEADLESS");
+        Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", "0");
+        var dataDir = Directory.CreateTempSubdirectory("sofia-visible").FullName;
+        var options = new SofiaOptions { DataDir = dataDir };
+        try
+        {
+            using var db = new SofiaDb(options);
+            await using var service = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance);
+            var tool = new BrowserTool(service, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir));
+
+            var opened = await RunAsync(tool, "ses_visible", new { action = "navigate", url = "about:blank" });
+            if (NoBrowser(opened)) return;
+            Assert.False(opened.IsError, opened.Output);
+            Assert.False(service.Find("ses_visible")!.Headless);
+
+            var state = await OkAsync(tool, "ses_visible", new { action = "evaluate", script = "() => document.visibilityState" });
+            Assert.Equal("visible", state.Trim());
+
+            // A hidden page gets no frames; the timeout keeps the assertion from hanging when that regresses.
+            var frames = await OkAsync(tool, "ses_visible", new
+            {
+                action = "evaluate",
+                script = "(async()=>{let n=0;const t0=performance.now();await new Promise(r=>{const stop=setTimeout(r,700);" +
+                         "const tick=()=>{n++;if(performance.now()-t0<500)requestAnimationFrame(tick);else{clearTimeout(stop);r()}};" +
+                         "requestAnimationFrame(tick)});return n})()",
+            });
+            Assert.True(int.TryParse(frames.Trim(), out var count) && count > 10, $"expected animation frames, got '{frames}'");
+
+            var focused = await OkAsync(tool, "ses_visible", new { action = "focus" });
+            Assert.Contains("Page visibility: visible", focused);
+            await OkAsync(tool, "ses_visible", new { action = "close" });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", previous);
+            TryDelete(dataDir);
+        }
+    }
+
+    /// <summary>
+    /// A minimized window makes the page hidden; clicking must restore the window instead of waiting out Playwright's
+    /// 15 s stability timeout.
+    /// </summary>
+    [Fact]
+    public async Task A_click_on_a_minimized_window_restores_it_instead_of_timing_out()
+    {
+        if (!Enabled || !OperatingSystem.IsWindows() || !HasDesktop()) return;
+        var previous = Environment.GetEnvironmentVariable("SOFIA_BROWSER_HEADLESS");
+        Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", "0");
+        var dataDir = Directory.CreateTempSubdirectory("sofia-min").FullName;
+        var options = new SofiaOptions { DataDir = dataDir };
+        try
+        {
+            using var db = new SofiaDb(options);
+            await using var service = new BrowserService(db, options, new EventBus(), NullLogger<BrowserService>.Instance);
+            var tool = new BrowserTool(service, (bytes, mime, name) => SaveShot(bytes, mime, name, dataDir));
+
+            var opened = await RunAsync(tool, "ses_min", new { action = "navigate", url = "about:blank" });
+            if (NoBrowser(opened)) return;
+            Assert.False(opened.IsError, opened.Output);
+            await OkAsync(tool, "ses_min", new { action = "evaluate", script = "() => { document.body.innerHTML = '<button id=\"go\" onclick=\"window.hit=1\">Free action</button>'; return true; }" });
+            var snapshot = await OkAsync(tool, "ses_min", new { action = "snapshot" });
+            var live = service.Find("ses_min")!;
+            var instance = BrowserInstanceStore.Read(live.ProfileDir);
+            Assert.NotNull(instance);
+            var window = WindowCapture.Create().List().FirstOrDefault(w => w.Pid == instance!.Pid);
+            if (window is null) return;   // No visible native window to minimize (unexpected on a desktop).
+
+            var hwnd = new IntPtr(long.Parse(window.Id, System.Globalization.CultureInfo.InvariantCulture));
+            ShowWindow(hwnd, 6);   // SW_MINIMIZE
+            var visibility = "";
+            for (var attempt = 0; attempt < 40; attempt++)
+            {
+                visibility = (await OkAsync(tool, "ses_min", new { action = "evaluate", script = "() => document.visibilityState" })).Trim();
+                if (visibility == "hidden") break;
+                await Task.Delay(100);
+            }
+            if (visibility != "hidden")
+            {
+                await OkAsync(tool, "ses_min", new { action = "close" });
+                return;   // The window manager did not minimize it in this session; nothing to assert.
+            }
+
+            var clickAt = System.Diagnostics.Stopwatch.StartNew();
+            var clicked = await OkAsync(tool, "ses_min", new { action = "click", @ref = RefOf(snapshot, "button \"Free action\"") });
+            clickAt.Stop();
+            Assert.Contains("Clicked", clicked);
+            Assert.True(clickAt.Elapsed < TimeSpan.FromSeconds(10), $"the click on the minimized window took {clickAt.Elapsed}");
+            var hit = await OkAsync(tool, "ses_min", new { action = "evaluate", script = "() => String(window.hit || '')" });
+            Assert.Equal("1", hit.Trim());
+            await OkAsync(tool, "ses_min", new { action = "close" });
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOFIA_BROWSER_HEADLESS", previous);
+            TryDelete(dataDir);
+        }
+    }
+
+    private static bool HasDesktop() =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY"))
+        || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     private const string ClickPage = """
         <html><head><title>Click test</title></head><body>
         <h1>Click</h1>

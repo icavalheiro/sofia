@@ -61,11 +61,6 @@ public sealed class Win32WindowCapture : IWindowCapture
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hwnd);
-    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
-    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
@@ -133,7 +128,7 @@ public sealed class Win32WindowCapture : IWindowCapture
         if (!IsWindow(hwnd)) throw new InvalidOperationException($"Window {window.Id} no longer exists; call `list` again.");
 
         if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
-        TryForeground(hwnd);
+        WindowFocus.TryForeground(hwnd);
         for (var attempt = 0; attempt < 20 && GetForegroundWindow() != hwnd; attempt++) Thread.Sleep(50);
         if (GetForegroundWindow() != hwnd)
             throw new InvalidOperationException($"Window '{window.Title}' ({window.Id}) did not come to the foreground; click it and retry.");
@@ -172,36 +167,6 @@ public sealed class Win32WindowCapture : IWindowCapture
             if (memoryDc != IntPtr.Zero) DeleteDC(memoryDc);
             if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
             if (dpiChanged) SetThreadDpiAwarenessContext(previousDpi);
-        }
-    }
-
-    /// <summary>
-    /// Windows refuses SetForegroundWindow from a background process. Temporarily sharing the foreground thread's
-    /// input queue and tapping ALT lets the target window come forward; both are best effort and always undone.
-    /// </summary>
-    private static void TryForeground(IntPtr hwnd)
-    {
-        SetForegroundWindow(hwnd);
-        if (GetForegroundWindow() == hwnd) return;
-
-        var foreground = GetForegroundWindow();
-        var current = GetCurrentThreadId();
-        var foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out _);
-        var attached = foregroundThread != 0 && foregroundThread != current && AttachThreadInput(current, foregroundThread, true);
-        try
-        {
-            BringWindowToTop(hwnd);
-            SetForegroundWindow(hwnd);
-            if (GetForegroundWindow() != hwnd)
-            {
-                keybd_event(0x12, 0, 0, UIntPtr.Zero);       // ALT down
-                keybd_event(0x12, 0, 0x0002, UIntPtr.Zero);  // ALT up
-                SetForegroundWindow(hwnd);
-            }
-        }
-        finally
-        {
-            if (attached) AttachThreadInput(current, foregroundThread, false);
         }
     }
 

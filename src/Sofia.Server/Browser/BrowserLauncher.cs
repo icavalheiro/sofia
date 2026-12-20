@@ -54,10 +54,16 @@ public sealed class BrowserLauncher(IPlaywright playwright, ILogger log)
             $"--remote-debugging-port={port}",
             // Chrome 111+ rejects debugger WebSocket connections that carry an Origin header; the port is loopback-only.
             "--remote-allow-origins=*",
+            // Keep the agent-driven window rendering while the user's other windows cover it: Chrome's native
+            // window occlusion tracker otherwise marks the page hidden (no animation frames, 1 Hz timers), which
+            // stalls Playwright's actionability checks and page events until a screenshot forces a frame.
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-background-timer-throttling",
             "--no-first-run",
             "--no-default-browser-check",
             "--no-service-autorun",
-            "--disable-features=Translate",
+            "--disable-features=Translate,CalculateNativeWinOcclusion",
         };
         if (headless) args.Add("--headless=new");
         return [.. args];
