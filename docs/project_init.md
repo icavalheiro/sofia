@@ -270,7 +270,12 @@ The read-before-edit policy (`Tools/ReadTracker.cs`, toggle
 on disk since. Records live in the persisted `file_reads` collection (per
 session id, so subagents are isolated; deleted with the session), keyed by the
 OS-normalised path; change detection compares length + mtime first and falls
-back to SHA-256 (touch-only rewrites pass). Partial reads count, the tools'
+back to SHA-256 (touch-only rewrites pass). The hashes always cover the file's
+bytes: reads store the SHA-256 of the raw bytes (a UTF-8 BOM included), and the
+tools' own writes record the hash of the content they wrote without re-opening
+the file (a transient lock or antivirus scan cannot leave a stale record). A
+file that cannot be read to verify yields a "could not be read to verify"
+message instead of "changed on disk". Partial reads count, the tools'
 own writes refresh the state, new files are exempt.
 
 ### Subagents

@@ -20,17 +20,23 @@ public sealed class ReadTracker(SofiaDb db)
         string.Equals(a, b, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     /// <summary>
-    /// Records (or refreshes) that the session read this file; partial reads count. Pass the raw content to store its
-    /// hash in the same round trip, so a later touch-only rewrite is recognised as unchanged.
+    /// Records (or refreshes) that the session read this file; partial reads count. Pass the file's raw bytes when
+    /// available: the stored fingerprint then describes exactly what is on disk (a UTF-8 BOM included), so a later
+    /// touch-only rewrite is still recognised as unchanged.
     /// </summary>
-    public void RecordRead(string sessionId, string absolutePath, string? rawContent = null)
+    public void RecordRead(string sessionId, string absolutePath, byte[]? fileBytes = null)
     {
+        if (fileBytes is not null)
+        {
+            var mtime = LastWriteUtcOrMin(absolutePath);
+            Upsert(sessionId, absolutePath, fileBytes.Length, mtime, Sha256(fileBytes));
+            return;
+        }
         try
         {
             if (!File.Exists(absolutePath)) return;
             var info = new FileInfo(absolutePath);
-            Upsert(sessionId, absolutePath, info.Length, info.LastWriteTimeUtc,
-                rawContent is null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawContent))).ToLowerInvariant());
+            Upsert(sessionId, absolutePath, info.Length, info.LastWriteTimeUtc, null);
         }
         catch (IOException)
         {
@@ -39,19 +45,25 @@ public sealed class ReadTracker(SofiaDb db)
     }
 
     /// <summary>
-    /// Records that the session itself wrote the file, so a following edit does not demand a re-read. The content hash
-    /// is stored too: on filesystems with coarse mtime granularity (or when the write lands in the same tick as the
-    /// recorded one) the length/mtime check drifts, and the hash proves the disk still holds what we wrote.
+    /// Records that the session itself wrote the file, so a following edit does not demand a re-read. Pass the text
+    /// the tool wrote (UTF-8 without BOM, exactly what <c>File.WriteAllTextAsync</c> put on disk): the length and
+    /// hash come from those bytes <b>without re-opening the file</b>, so a transient lock (antivirus scan, indexer)
+    /// cannot leave the previous record behind and make the next edit report a false change. Without content the file
+    /// is re-read as a fallback.
     /// </summary>
-    public void RecordWrite(string sessionId, string absolutePath)
+    public void RecordWrite(string sessionId, string absolutePath, string? content = null)
     {
+        if (content is not null)
+        {
+            var bytes = Encoding.UTF8.GetBytes(content);
+            Upsert(sessionId, absolutePath, bytes.Length, LastWriteUtcOrMin(absolutePath), Sha256(bytes));
+            return;
+        }
         try
         {
             if (!File.Exists(absolutePath)) return;
-            var info = new FileInfo(absolutePath);
-            using var fs = File.OpenRead(absolutePath);
-            var hash = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
-            Upsert(sessionId, absolutePath, info.Length, info.LastWriteTimeUtc, hash);
+            var bytes = File.ReadAllBytes(absolutePath);
+            Upsert(sessionId, absolutePath, bytes.Length, LastWriteUtcOrMin(absolutePath), Sha256(bytes));
         }
         catch (IOException)
         {
@@ -66,12 +78,18 @@ public sealed class ReadTracker(SofiaDb db)
     }
 
     /// <summary>Moves the record from one path to another (file move/rename by a tool).</summary>
-    public void RecordMove(string sessionId, string fromPath, string toPath)
+    public void RecordMove(string sessionId, string fromPath, string toPath, string? content = null)
     {
         var record = Get(sessionId, fromPath);
         if (record is null)
         {
-            RecordWrite(sessionId, toPath);
+            RecordWrite(sessionId, toPath, content);
+            return;
+        }
+        if (content is not null)
+        {
+            var bytes = Encoding.UTF8.GetBytes(content);
+            UpsertRaw(record, Key(toPath), bytes.Length, LastWriteUtcOrMin(toPath), Sha256(bytes));
             return;
         }
         try
@@ -98,30 +116,69 @@ public sealed class ReadTracker(SofiaDb db)
         if (record is null)
             return $"You must `read` {rel} in this conversation before editing it.";
 
-        var info = new FileInfo(absolutePath);
-        if (info.Length == record.Length && info.LastWriteTimeUtc == record.LastWriteUtc) return null;
+        if (!TryStat(absolutePath, out var length, out var mtime))
+            return $"`{rel}` could not be read to verify it has not changed since you last read it. Try again, or read it again before editing.";
+        if (length == record.Length && mtime == record.LastWriteUtc) return null;
 
-        // Length or mtime moved: compare hashes to tell a real change from a touch-only rewrite.
-        string? currentHash;
-        try
-        {
-            using var fs = File.OpenRead(absolutePath);
-            currentHash = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
-        }
-        catch (IOException)
-        {
-            return $"{rel} changed on disk since you last read it (modified {info.LastWriteTimeUtc:yyyy-MM-dd HH:mm:ss} UTC). Read it again before editing.";
-        }
+        // Length or mtime moved: compare hashes to tell a real change from a touch-only rewrite. A momentary lock is
+        // retried; if the file stays unreadable, say that instead of claiming it changed.
+        var (bytes, error) = ReadBytesWithRetries(absolutePath);
+        if (bytes is null)
+            return $"`{rel}` could not be read to verify it has not changed since you last read it ({Text.FirstLine(error?.Message ?? "I/O error", 160)}). Try again, or read it again before editing.";
 
-        if (record.Sha256 is not null && currentHash == record.Sha256)
+        if (record.Sha256 is not null && Sha256(bytes) == record.Sha256)
         {
             // Touch-only rewrite: refresh the fingerprint and allow the edit.
-            UpsertRaw(record, record.Path, info.Length, info.LastWriteTimeUtc, record.Sha256);
+            UpsertRaw(record, record.Path, length, mtime, record.Sha256);
             return null;
         }
 
-        return $"{rel} changed on disk since you last read it (modified {info.LastWriteTimeUtc:yyyy-MM-dd HH:mm:ss} UTC). Read it again before editing.";
+        return $"{rel} changed on disk since you last read it (modified {mtime:yyyy-MM-dd HH:mm:ss} UTC). Read it again before editing.";
     }
+
+    private static bool TryStat(string absolutePath, out long length, out DateTime lastWriteUtc)
+    {
+        try
+        {
+            var info = new FileInfo(absolutePath);
+            length = info.Length;
+            lastWriteUtc = info.LastWriteTimeUtc;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            length = 0;
+            lastWriteUtc = DateTime.MinValue;
+            return false;
+        }
+    }
+
+    private static DateTime LastWriteUtcOrMin(string absolutePath) =>
+        TryStat(absolutePath, out _, out var mtime) ? mtime : DateTime.MinValue;
+
+    private static (byte[]? Bytes, IOException? Error) ReadBytesWithRetries(string absolutePath)
+    {
+        IOException? error = null;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var fs = new FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var buffer = new MemoryStream();
+                fs.CopyTo(buffer);
+                return (buffer.ToArray(), null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                error = ex as IOException ?? new IOException(ex.Message, ex);
+                if (attempt < 2) Thread.Sleep(30 * (attempt + 1));
+            }
+        }
+        return (null, error);
+    }
+
+    private static string Sha256(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private void Upsert(string sessionId, string absolutePath, long length, DateTime lastWriteUtc, string? sha256) =>
         UpsertRaw(Get(sessionId, absolutePath) ?? new FileReadRecord { SessionId = sessionId }, Key(absolutePath), length, lastWriteUtc, sha256);

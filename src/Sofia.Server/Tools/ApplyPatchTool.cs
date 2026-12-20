@@ -160,7 +160,7 @@ public sealed class ApplyPatchTool(bool readBeforeEdit = false) : ITool
                     case OpKind.Add:
                         Directory.CreateDirectory(Path.GetDirectoryName(p.Path)!);
                         await File.WriteAllTextAsync(p.Path, p.After!, ct);
-                        ctx.Reads?.RecordWrite(ctx.Session.Id, p.Path);
+                        ctx.Reads?.RecordWrite(ctx.Session.Id, p.Path, p.After!);
                         break;
                     case OpKind.Delete:
                         File.Delete(p.Path);
@@ -168,7 +168,7 @@ public sealed class ApplyPatchTool(bool readBeforeEdit = false) : ITool
                         break;
                     case OpKind.Update when p.MovedTo is null:
                         await File.WriteAllTextAsync(p.Path, p.After!, ct);
-                        ctx.Reads?.RecordWrite(ctx.Session.Id, p.Path);
+                        ctx.Reads?.RecordWrite(ctx.Session.Id, p.Path, p.After!);
                         break;
                     case OpKind.Update:
                         if (File.Exists(p.MovedTo!))
@@ -176,7 +176,7 @@ public sealed class ApplyPatchTool(bool readBeforeEdit = false) : ITool
                         Directory.CreateDirectory(Path.GetDirectoryName(p.MovedTo)!);
                         await File.WriteAllTextAsync(p.MovedTo!, p.After!, ct);
                         File.Delete(p.Path);
-                        ctx.Reads?.RecordMove(ctx.Session.Id, p.Path, p.MovedTo!);
+                        ctx.Reads?.RecordMove(ctx.Session.Id, p.Path, p.MovedTo!, p.After!);
                         break;
                 }
                 committed.Add(p);

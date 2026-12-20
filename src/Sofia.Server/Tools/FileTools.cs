@@ -146,10 +146,14 @@ public sealed class ReadTool(Func<byte[], string, string, Attachment>? saveImage
         }
         if (PathUtil.IsBinary(sample)) return ToolResult.Fail($"{path} is a binary file ({Text.HumanSize(info.Length)}); it cannot be read as text.");
 
-        var raw = await File.ReadAllTextAsync(path, ct);
+        var bytes = await File.ReadAllBytesAsync(path, ct);
+        // Decode like File.ReadAllTextAsync: UTF-8 by default, honouring a UTF-8/UTF-16/UTF-32 byte-order mark.
+        string raw;
+        using (var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+            raw = await reader.ReadToEndAsync(ct);
         // Read-before-edit: any successful text read counts, including paged and truncated ones. The hash of the
-        // full raw content lets a later touch-only rewrite prove the file is unchanged.
-        ctx.Reads?.RecordRead(ctx.Session.Id, path, raw);
+        // file's bytes (BOM included) lets a later touch-only rewrite prove the file is unchanged.
+        ctx.Reads?.RecordRead(ctx.Session.Id, path, bytes);
         var lines = Text.NormalizeNewlines(raw).Split('\n');
         var offset = Math.Max(1, Args.Int(args, "offset") ?? 1);
         var maxLines = Math.Max(1, Args.Int(args, "limit") ?? DefaultLimit);
@@ -240,7 +244,7 @@ public sealed class WriteTool(bool readBeforeEdit = false) : ITool
         // Keep the file's existing line-ending style.
         if (before?.Contains("\r\n") == true && !content.Contains("\r\n")) content = content.Replace("\n", "\r\n");
         await File.WriteAllTextAsync(path, content, ct);
-        ctx.Reads?.RecordWrite(ctx.Session.Id, path);
+        ctx.Reads?.RecordWrite(ctx.Session.Id, path, content);
         var rel = PathUtil.Relative(ctx.Cwd, path);
         var (_, add, del) = UnifiedDiff.Create(before, content, rel);
         var summary = $"{(before is null ? "Created" : "Overwrote")} {rel} ({Encoding.UTF8.GetByteCount(content)} bytes, +{add} -{del}).";
@@ -283,7 +287,7 @@ public sealed class EditTool(bool readBeforeEdit = false) : ITool
 
         ctx.Changes.Capture(ctx.Session.Id, ctx.Message, path);
         await File.WriteAllTextAsync(path, updated, ct);
-        ctx.Reads?.RecordWrite(ctx.Session.Id, path);
+        ctx.Reads?.RecordWrite(ctx.Session.Id, path, updated);
         var rel = PathUtil.Relative(ctx.Cwd, path);
         var (_, add, del) = UnifiedDiff.Create(original, updated, rel);
         var summary = $"Edited {rel}: {count} replacement{(count == 1 ? "" : "s")} (+{add} -{del}).";

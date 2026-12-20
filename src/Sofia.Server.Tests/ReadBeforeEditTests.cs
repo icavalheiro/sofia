@@ -1,3 +1,4 @@
+using System.Text;
 using Sofia.Server.Changes;
 using Sofia.Server.Data;
 using Sofia.Server.Domain;
@@ -192,6 +193,65 @@ public class ReadBeforeEditTests : IDisposable
         await new ReadTool().ExecuteAsync(ctx, Args.Parse("""{"path":"c.txt"}"""), CancellationToken.None);
         var ok = await new ApplyPatchTool(true).ExecuteAsync(ctx, Args.Parse($$"""{"input":{{JsonConvert(patch)}}}"""), CancellationToken.None);
         Assert.False(ok.IsError, ok.Output);
+    }
+
+    [Fact]
+    public async Task ATouchOnlyRewriteOfABomFileIsNotReportedAsChanged()
+    {
+        var (ctx, path) = Setup("a.txt", "one\ntwo\n");
+        // A UTF-8 BOM is what PowerShell's Set-Content -Encoding utf8 writes; the hash must cover those bytes too.
+        await File.WriteAllBytesAsync(path, [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("one\ntwo\n")]);
+        await new ReadTool().ExecuteAsync(ctx, Args.Parse("""{"path":"a.txt"}"""), CancellationToken.None);
+
+        await Task.Delay(20);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));   // touch only: the bytes did not change
+
+        var result = await new EditTool(true).ExecuteAsync(ctx, Args.Parse($$"""{"path":"a.txt","oldText":"two","newText":"TWO"}"""), CancellationToken.None);
+
+        Assert.False(result.IsError, result.Output);
+        Assert.Equal("one\nTWO\n", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public void RecordWriteWithContentRecordsTheHashWithoutReopeningTheFile()
+    {
+        var db = new SofiaDb(":memory:");
+        using var _ = db;
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "a.txt");
+        File.WriteAllText(path, "one\ntwo\n");
+        var tracker = new ReadTracker(db);
+        tracker.RecordRead("s", path, File.ReadAllBytes(path));
+
+        // Same length, different content, and the file is locked while the write is recorded: the old implementation's
+        // re-open failed silently and left the stale record, so the next edit was rejected as "changed on disk".
+        File.WriteAllText(path, "one\nTWO\n");
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            tracker.RecordWrite("s", path, "one\nTWO\n");
+
+        Assert.Null(tracker.Check("s", path, enabled: true, cwd: _dir));
+    }
+
+    [Fact]
+    public void AnUnreadableFileIsReportedAsUnreadableInsteadOfChanged()
+    {
+        var db = new SofiaDb(":memory:");
+        using var _ = db;
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "a.txt");
+        File.WriteAllText(path, "one\ntwo\n");
+        var tracker = new ReadTracker(db);
+        tracker.RecordRead("s", path, File.ReadAllBytes(path));
+
+        File.WriteAllText(path, "one\nthree\n");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(2));
+        string? message;
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            message = tracker.Check("s", path, enabled: true, cwd: _dir);
+
+        Assert.NotNull(message);
+        Assert.DoesNotContain("changed on disk", message);
+        Assert.Contains("could not be read", message);
     }
 
     // --- helpers -------------------------------------------------------------

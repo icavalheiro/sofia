@@ -848,13 +848,16 @@ changed on disk since:
 
 - Not read: `You must 'read' <rel> in this conversation before editing it.`
 - Changed: `<rel> changed on disk since you last read it (modified <time>). Read it again before editing.`
+- Unreadable: `` `<rel>` could not be read to verify it has not changed since you last read it (<reason>). Try again, or read it again before editing. ``
 
 Rules: reads are tracked per session and persisted across server restarts (`file_reads` collection, removed when
 the session is deleted); a subagent tracks its own reads; partial reads (offset/limit) count; the tools' own
 writes refresh the tracked state, so consecutive edits work without re-reading; new files are exempt. Change
 detection compares length + mtime first and falls back to SHA-256, so a touch-only rewrite is not reported as a
-change. When the toggle is off everything passes, but reads keep being recorded so turning it back on works
-immediately.
+change. The hashes cover the file's bytes: reads store the SHA-256 of the raw bytes (a UTF-8 BOM included) and
+writes record the hash of the content they wrote without re-opening the file, so a transient lock cannot leave a
+stale record; an unreadable file yields the distinct "could not be read" message above. When the toggle is off
+everything passes, but reads keep being recorded so turning it back on works immediately.
 
 ## Fallback vision model (`imageFallbackModel`)
 
