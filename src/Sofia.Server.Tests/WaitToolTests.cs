@@ -31,7 +31,7 @@ public class WaitToolTests
             return Task.FromResult(Response);
         }
 
-        public Task<List<string>> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct) => throw new NotSupportedException();
+        public Task<QuestionReply> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct) => throw new NotSupportedException();
         public Task<string> RunSubagentAsync(ToolContext ctx, string agent, string description, string prompt, CancellationToken ct) => throw new NotSupportedException();
         public Task<string> SpawnSubagentAsync(ToolContext ctx, SubagentRequest request, CancellationToken ct) => throw new NotSupportedException();
         public IReadOnlyList<SubagentInfo> ListSubagents(ToolContext ctx) => [];

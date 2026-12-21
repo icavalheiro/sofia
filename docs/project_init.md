@@ -206,9 +206,13 @@ where they are looking; the session status becomes `question` (sound and desktop
 notification fire as for any question) and typing in the composer answers it
 too. Continue executes the pending calls (or, after a cut-off reply, appends a
 one-line nudge and starts a new step); the acknowledgement means the same step
-is only challenged again after another full run of repeats (3, 6, 9 …). Stop
-marks the step, settles the skipped calls and ends the turn normally, leaving
-the conversation `idle` for the next prompt. Everything is configurable
+is only challenged again after another full run of repeats (3, 6, 9 …). The card
+also carries the optional "Anything else you want to add?" note; on Continue it
+is forwarded to the model as `The user added: <note>` (appended to the stream-cut
+nudge, or sent as a steering user message after the step's tool results, so the
+call/result pair stays adjacent); on Stop it is kept on the card for the summary
+only. Stop marks the step, settles the skipped calls and ends the turn normally,
+leaving the conversation `idle` for the next prompt. Everything is configurable
 (`loopGuard`, `loopToolRepeats`, `loopReasoningRepeats` in Settings → General).
 
 ### Permissions

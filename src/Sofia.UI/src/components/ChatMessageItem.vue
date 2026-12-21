@@ -170,8 +170,11 @@ function permAllowed(choice: string | undefined): boolean {
 }
 
 // --- single question card ---------------------------------------------------
+// Optional "anything else you want to add?" note: sent with whichever answer the
+// user submits; left empty it is simply skipped.
+const singleExtra = ref('')
 function answerQuestion(option: string | string[]): void {
-  void answerFormQuestion(props.message, option)
+  void answerFormQuestion(props.message, option, singleExtra.value)
 }
 
 // Multi-select single question: like the carousel it keeps the picks locally and
@@ -185,6 +188,7 @@ function pickSingle(option: string): void {
   if (!q || q.resolved) return
   if (!q.multi) {
     answerQuestion(option)
+    singleExtra.value = ''
     return
   }
   singlePicks.value = singlePicked(option)
@@ -195,6 +199,7 @@ function submitSingle(): void {
   if (!singlePicks.value.length) return
   answerQuestion([...singlePicks.value])
   singlePicks.value = []
+  singleExtra.value = ''
 }
 
 // Free-text answer: an extra option at the end of every question.
@@ -209,6 +214,7 @@ function answerFree(): void {
   }
   answerQuestion(text)
   singleFree.value = ''
+  singleExtra.value = ''
 }
 const freeText = reactive<Record<number, string>>({})
 function submitFree(index: number): void {
@@ -226,21 +232,26 @@ function submitFree(index: number): void {
 }
 
 // --- multi-question form ----------------------------------------------------
-// Pages walk each question, then a review page; nothing is sent until the user
-// confirms there. Picks live in a draft store (not on the message) because
-// server updates replace the message object.
+// Pages walk each question, then an optional "anything else you want to add?"
+// slide, then a review page; nothing is sent until the user confirms there.
+// Picks live in a draft store (not on the message) because server updates
+// replace the message object.
 const { draftFor, clearDraft } = useQuestionDrafts()
 const slide = ref(0)
 const slideDir = ref<'fwd' | 'back'>('fwd')
 
 const questionSet = computed(() => props.message.questionSet)
 const questionCount = computed(() => questionSet.value?.questions.length ?? 0)
-const totalSlides = computed(() => questionCount.value + 1) // +1 review page
-const onReview = computed(() => slide.value >= questionCount.value)
+const extraNote = ref('')
+const totalSlides = computed(() => questionCount.value + 2) // +1 extra note slide, +1 review page
+const onExtra = computed(() => slide.value === questionCount.value)
+const onReview = computed(() => slide.value >= questionCount.value + 1)
 const picks = computed(() => (questionSet.value ? draftFor(questionSet.value.formId) : []))
 const allAnswered = computed(
   () => questionCount.value > 0 && Array.from({ length: questionCount.value }, (_, i) => picks.value[i]?.length).every(Boolean),
 )
+// The extra note slide can be skipped empty; question slides need a pick first.
+const nextDisabled = computed(() => onReview.value || (!onExtra.value && !picks.value[slide.value]?.length))
 
 function goTo(index: number): void {
   const next = Math.max(0, Math.min(index, totalSlides.value - 1))
@@ -269,8 +280,11 @@ function confirmQuestions(): void {
   const qset = questionSet.value
   if (!qset || !allAnswered.value) return
   const formId = qset.formId
-  void confirmFormQuestions(props.message, picks.value.map((p) => [...(p ?? [])])).then(() => {
-    if (props.message.questionSet?.confirmed) clearDraft(formId)
+  void confirmFormQuestions(props.message, picks.value.map((p) => [...(p ?? [])]), extraNote.value).then(() => {
+    if (props.message.questionSet?.confirmed) {
+      clearDraft(formId)
+      extraNote.value = ''
+    }
   })
 }
 
@@ -853,6 +867,18 @@ function closeLightbox(): void {
           </button>
           <input v-model="singleFree" class="q-free" type="text" :placeholder="t('q.freePlaceholder')" :aria-label="t('q.freePlaceholder')" @keydown.enter.prevent="answerFree()">
         </div>
+        <!-- Optional note sent with the answer; left empty it is skipped. -->
+        <div class="q-extra">
+          <label class="q-extra-label" :for="`q-extra-${message.id}`">{{ t('q.extraPrompt') }}</label>
+          <input
+            :id="`q-extra-${message.id}`"
+            v-model="singleExtra"
+            class="q-free q-extra-input"
+            type="text"
+            :placeholder="t('q.extraPlaceholder')"
+            :aria-label="t('q.extraPrompt')"
+          >
+        </div>
         <!-- Multi-select: picks accumulate until the user confirms them. -->
         <div v-if="message.question.multi" class="q-slide-foot">
           <span class="q-hint">{{ t('q.multiHint') }}</span>
@@ -872,6 +898,12 @@ function closeLightbox(): void {
               <span class="q-chip">{{ message.question.resolved }}</span>
             </span>
           </li>
+          <li v-if="message.question.extra" class="q-summary-row">
+            <span class="q-summary-q">{{ t('q.extraPrompt') }}</span>
+            <span class="q-summary-answers">
+              <span class="q-chip">{{ message.question.extra }}</span>
+            </span>
+          </li>
         </ul>
       </div>
 
@@ -881,14 +913,14 @@ function closeLightbox(): void {
           <SofiaIcon name="help" :size="'0.95rem'" />
           <span class="q-carousel-title">{{ t('q.title') }}</span>
           <span class="q-carousel-count">
-            {{ onReview ? t('q.review') : `${slide + 1} / ${questionCount}` }}
+            {{ onReview ? t('q.review') : `${slide + 1} / ${totalSlides - 1}` }}
           </span>
         </div>
 
         <div class="q-stage">
           <Transition :name="slideDir === 'fwd' ? 'q-fwd' : 'q-back'" mode="out-in">
             <!-- Question page. -->
-            <div v-if="!onReview" :key="slide" class="q-slide">
+            <div v-if="!onExtra && !onReview" :key="slide" class="q-slide">
               <div class="q-slide-prompt">{{ message.questionSet.questions[slide].prompt }}</div>
               <div class="q-options">
                 <button
@@ -922,6 +954,24 @@ function closeLightbox(): void {
               </div>
             </div>
 
+            <!-- Extra note slide: optional "anything else you want to add?"; skippable empty. -->
+            <div v-else-if="onExtra" key="extra" class="q-slide">
+              <div class="q-slide-prompt">{{ t('q.extraPrompt') }}</div>
+              <textarea
+                v-model="extraNote"
+                class="q-free q-extra-input q-extra-note"
+                rows="2"
+                :placeholder="t('q.extraPlaceholder')"
+                :aria-label="t('q.extraPrompt')"
+              />
+              <div class="q-slide-foot q-slide-foot--end">
+                <button class="q-step-btn" type="button" @click="goTo(slide + 1)">
+                  {{ extraNote.trim() ? t('q.next') : t('q.extraSkip') }}
+                  <SofiaIcon name="chevronRight" :size="'0.8rem'" />
+                </button>
+              </div>
+            </div>
+
             <!-- Review page: nothing is sent until confirmed here. -->
             <div v-else key="review" class="q-slide q-slide--confirm">
               <div class="q-slide-prompt">{{ t('q.reviewPrompt') }}</div>
@@ -933,6 +983,15 @@ function closeLightbox(): void {
                     <span v-if="!picks[i]?.length" class="q-summary-empty">—</span>
                   </span>
                   <button class="q-edit" type="button" :title="t('q.edit')" :aria-label="t('q.edit')" @click="goTo(i)">
+                    <SofiaIcon name="code" :size="'0.8rem'" />
+                  </button>
+                </li>
+                <li v-if="extraNote.trim()" class="q-summary-row">
+                  <span class="q-summary-q">{{ t('q.extraPrompt') }}</span>
+                  <span class="q-summary-answers">
+                    <span class="q-chip">{{ extraNote.trim() }}</span>
+                  </span>
+                  <button class="q-edit" type="button" :title="t('q.edit')" :aria-label="t('q.edit')" @click="goTo(questionCount)">
                     <SofiaIcon name="code" :size="'0.8rem'" />
                   </button>
                 </li>
@@ -961,7 +1020,7 @@ function closeLightbox(): void {
           <button
             class="q-nav-arrow"
             type="button"
-            :disabled="onReview || !picks[slide]?.length"
+            :disabled="nextDisabled"
             :aria-label="t('q.next')"
             @click="goTo(slide + 1)"
           >
@@ -977,6 +1036,12 @@ function closeLightbox(): void {
             <span class="q-summary-q">{{ q.prompt }}</span>
             <span class="q-summary-answers">
               <span class="q-chip">{{ message.questionSet.answers?.[i] || '—' }}</span>
+            </span>
+          </li>
+          <li v-if="message.questionSet.extra" class="q-summary-row">
+            <span class="q-summary-q">{{ t('q.extraPrompt') }}</span>
+            <span class="q-summary-answers">
+              <span class="q-chip">{{ message.questionSet.extra }}</span>
             </span>
           </li>
         </ul>
@@ -2322,6 +2387,30 @@ button.compact-notice {
   border-color: #a9744f;
 }
 
+/* Optional "anything else you want to add?" note under the answer options. */
+.q-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.45rem;
+}
+
+.q-extra-label {
+  font-size: 0.7rem;
+  color: var(--sofia-text-faint);
+}
+
+.q-extra-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.q-extra-note {
+  resize: vertical;
+  min-height: 3.2rem;
+}
+
 .q-options {
   display: flex;
   flex-direction: column;
@@ -2614,6 +2703,10 @@ button.compact-notice {
   justify-content: space-between;
   gap: 0.5rem;
   margin-top: 0.6rem;
+}
+
+.q-slide-foot--end {
+  justify-content: flex-end;
 }
 
 .q-hint {

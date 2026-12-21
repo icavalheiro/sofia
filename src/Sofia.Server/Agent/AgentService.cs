@@ -393,7 +393,7 @@ public sealed class AgentService(RunServices services, CommandService commands, 
             throw new ConflictException("This permission request is no longer pending.");
     }
 
-    public void Answer(string sessionId, string formId, List<JsonElement?> answers)
+    public void Answer(string sessionId, string formId, List<JsonElement?> answers, string? extra = null)
     {
         var values = answers.Select(a => a switch
         {
@@ -402,7 +402,7 @@ public sealed class AgentService(RunServices services, CommandService commands, 
             { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => null,
             { } v => v.ToString(),
         }).ToList();
-        if (!_runs.TryGetValue(sessionId, out var run) || !run.Answer(formId, values))
+        if (!_runs.TryGetValue(sessionId, out var run) || !run.Answer(formId, values, extra))
             throw new ConflictException("This question is no longer pending.");
     }
 

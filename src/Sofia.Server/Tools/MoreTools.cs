@@ -124,8 +124,9 @@ public sealed class QuestionTool : ITool
         }
         if (list.Count == 0) return ToolResult.Fail("Provide at least one question.");
 
-        var answers = await ctx.Host.AskAsync(ctx, list, ct);
-        var lines = list.Select((q, i) => $"Q: {q.Prompt}\nA: {(i < answers.Count && !string.IsNullOrEmpty(answers[i]) ? answers[i] : "(no answer)")}");
+        var reply = await ctx.Host.AskAsync(ctx, list, ct);
+        var lines = list.Select((q, i) => $"Q: {q.Prompt}\nA: {(i < reply.Answers.Count && !string.IsNullOrEmpty(reply.Answers[i]) ? reply.Answers[i] : "(no answer)")}").ToList();
+        if (!string.IsNullOrWhiteSpace(reply.Extra)) lines.Add($"Additional note from the user: {reply.Extra}");
         return ToolResult.Ok(string.Join("\n\n", lines));
     }
 }

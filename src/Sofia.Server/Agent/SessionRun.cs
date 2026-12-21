@@ -85,7 +85,7 @@ public sealed class SessionRun : IToolHost
     private readonly ConcurrentDictionary<string, PendingPermission> _permissions = new();
     /// <summary>A permission card plus the resource it grants, when the grant is scoped to one native window.</summary>
     private sealed record PendingPermission(TaskCompletionSource<string> Tcs, Message Card, string? ResourceKey);
-    private readonly ConcurrentDictionary<string, (TaskCompletionSource<List<string>> Tcs, Message Card)> _questions = new();
+    private readonly ConcurrentDictionary<string, (TaskCompletionSource<QuestionReply> Tcs, Message Card)> _questions = new();
     private readonly ConcurrentDictionary<string, (SubagentInfo Info, SessionRun Run, TaskCompletionSource<string?> Completion)> _subagentRuns = new();
     /// <summary>Clock of the request in flight: start → end, minus the time the user spent answering.</summary>
     private readonly TurnClock _turn = new();
@@ -607,12 +607,14 @@ public sealed class SessionRun : IToolHost
             // into a new (different) step or end the turn where the user said so.
             if (loop is not null)
             {
-                if (await AskLoopGuardAsync(loop, ct))
+                var (go, note) = await AskLoopGuardAsync(loop, ct);
+                if (go)
                 {
                     _s.Store.AddMessage(Session, new Message
                     {
                         Role = "user",
-                        Text = "The loop guard cut off your previous reply because it kept repeating the same text. Continue from where you are, without repeating yourself.",
+                        Text = "The loop guard cut off your previous reply because it kept repeating the same text. Continue from where you are, without repeating yourself."
+                            + (note is null ? "" : $"\n\nThe user added: {note}"),
                     });
                     _guard?.Reset();
                     continue;
@@ -656,7 +658,8 @@ public sealed class SessionRun : IToolHost
             var guard = Guard(config);
             if (guard.Check(calls) is { } repeat)
             {
-                if (!await AskLoopGuardAsync(repeat, ct))
+                var (go, note) = await AskLoopGuardAsync(repeat, ct);
+                if (!go)
                 {
                     foreach (var skipped in calls)
                         Complete(assistant, skipped, ToolResult.Fail("Skipped: the loop guard stopped the run."), TimeSpan.Zero);
@@ -664,6 +667,9 @@ public sealed class SessionRun : IToolHost
                     _s.Store.UpdateMessage(Session, assistant);
                     return;
                 }
+                // The note rides as a steering message so it lands after this step's tool results (history order).
+                if (note is not null)
+                    TryEnqueue(new PendingPrompt(Ids.New("msg"), "prompt", $"The user added: {note}", null, []) { Announce = false }, steer: true);
                 guard.Acknowledge(repeat);
             }
 
@@ -1659,7 +1665,7 @@ public sealed class SessionRun : IToolHost
 
     // --- questions --------------------------------------------------------------
 
-    public async Task<List<string>> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct)
+    public async Task<QuestionReply> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct)
     {
         var formId = Ids.New("frm");
         // The card rides on the assistant message that produced the call, so the question reads as part of
@@ -1689,7 +1695,7 @@ public sealed class SessionRun : IToolHost
             }
         }
         _s.Store.UpdateMessage(Session, card);
-        var tcs = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<QuestionReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         _questions[formId] = (tcs, card);
         RefreshStatus();
         BeginUserWait();
@@ -1707,21 +1713,28 @@ public sealed class SessionRun : IToolHost
         }
     }
 
-    public bool Answer(string formId, List<string?> answers)
+    public bool Answer(string formId, List<string?> answers, string? extra = null)
     {
         if (!_questions.TryGetValue(formId, out var pending)) return false;
         var card = pending.Card;
+        // The optional "Anything else you want to add?" note: blank means the user skipped it.
+        var note = string.IsNullOrWhiteSpace(extra) ? null : extra.Trim();
         lock (card)
         {
-            if (card.Question is { } q) q.Resolved = answers.FirstOrDefault() ?? "";
+            if (card.Question is { } q)
+            {
+                q.Resolved = answers.FirstOrDefault() ?? "";
+                q.Extra = note;
+            }
             if (card.QuestionSet is { } qs)
             {
                 qs.Answers = answers;
                 qs.Confirmed = true;
+                qs.Extra = note;
             }
         }
         _s.Store.UpdateMessage(Session, card);
-        pending.Tcs.TrySetResult(answers.Select(a => a ?? "").ToList());
+        pending.Tcs.TrySetResult(new QuestionReply(answers.Select(a => a ?? "").ToList(), note));
         return true;
     }
 
@@ -1743,9 +1756,9 @@ public sealed class SessionRun : IToolHost
     /// Stops the loop and asks the user whether to continue after the repetition guard tripped. The card is created in
     /// the ROOT conversation (a subagent has no chat of its own, and the user is looking at the parent) and is answered
     /// through the standard question endpoint/path, so sound, notification and composer-answer work unchanged.
-    /// Returns true when the user wants the run to continue.
+    /// Returns whether the user wants the run to continue, plus the optional note they added (null when skipped).
     /// </summary>
-    private async Task<bool> AskLoopGuardAsync(LoopSignal signal, CancellationToken ct)
+    private async Task<(bool Continue, string? Extra)> AskLoopGuardAsync(LoopSignal signal, CancellationToken ct)
     {
         var root = Root;
         var formId = Ids.New("frm");
@@ -1769,15 +1782,15 @@ public sealed class SessionRun : IToolHost
         _s.Log.LogWarning("Loop guard tripped in session {Session} ({Kind}): {Summary} x{Repeats}.",
             Session.Id, signal.Kind, signal.Summary, signal.Repeats);
 
-        var tcs = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<QuestionReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         root._questions[formId] = (tcs, card);
         root.RefreshStatus();
         BeginUserWait();
-        string answer;
+        QuestionReply reply;
         try
         {
             await using (ct.Register(() => tcs.TrySetCanceled()))
-                answer = (await tcs.Task).FirstOrDefault() ?? "";
+                reply = await tcs.Task;
         }
         finally
         {
@@ -1786,7 +1799,7 @@ public sealed class SessionRun : IToolHost
             if (SettleCard(card)) _s.Store.UpdateMessage(root.Session, card);
             root.RefreshStatus();
         }
-        return !StopsLoop(answer);
+        return (!StopsLoop(reply.Answers.FirstOrDefault() ?? ""), reply.Extra);
     }
 
     /// <summary>Only an explicit stop (or an empty answer) aborts: "Continue", free text and anything else keep going.</summary>

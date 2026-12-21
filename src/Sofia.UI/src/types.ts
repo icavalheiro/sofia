@@ -124,12 +124,16 @@ export interface MessageDto
     formId: string;
     fieldKey: string;
     multi: boolean;
+    /** Optional note the user added next to the answer ("Anything else you want to add?"). */
+    extra?: string;
   };
   questionSet?: {
     questions: { prompt: string; options: string[]; fieldKey: string; multi: boolean; }[];
     answers?: ( string | null )[];
     confirmed?: boolean;
     formId: string;
+    /** Optional note the user added next to the answers ("Anything else you want to add?"). */
+    extra?: string;
   };
   error?: string;
   summary?: boolean;
@@ -594,12 +598,16 @@ export interface Message
     formId: string;
     fieldKey: string;
     multi: boolean;
+    /** Optional note the user added next to the answer ("Anything else you want to add?"). */
+    extra?: string;
   };
   questionSet?: {
     questions: { prompt: string; options: string[]; fieldKey: string; multi: boolean; }[];
     answers?: ( string | null )[];
     confirmed?: boolean;
     formId: string;
+    /** Optional note the user added next to the answers ("Anything else you want to add?"). */
+    extra?: string;
   };
   error?: string;
   /** Compaction summary card. */

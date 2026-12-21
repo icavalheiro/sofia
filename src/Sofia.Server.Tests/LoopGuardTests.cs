@@ -132,6 +132,9 @@ internal sealed class LoopingLlmHandler : HttpMessageHandler
 {
     private static int _call;
 
+    /// <summary>Every request body the fake endpoint received, in arrival order.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> Bodies = new();
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var url = request.RequestUri!.ToString();
@@ -139,6 +142,7 @@ internal sealed class LoopingLlmHandler : HttpMessageHandler
         if (url.EndsWith("/models", StringComparison.Ordinal))
             return Json("""{"data":[{"id":"fake-model","context_length":16384}]}""");
         var body = await request.Content!.ReadAsStringAsync(ct);
+        Bodies.Enqueue(body);
 
         // A second reasoning pass would otherwise answer the knowledge review with reasoning too; keep it short.
         if (body.Contains("future sessions should know", StringComparison.Ordinal)) return Sse(Text("Nothing to learn."));
@@ -215,11 +219,26 @@ public class LoopGuardRunTests : IDisposable
     private static JsonElement Card(JsonElement session) =>
         session.GetProperty("messages").EnumerateArray().Last(m => m.TryGetProperty("question", out _));
 
-    private static async Task Answer(HttpClient http, string sessionId, JsonElement card, string answer)
+    private static async Task Answer(HttpClient http, string sessionId, JsonElement card, string answer, string? extra = null)
     {
         var formId = card.GetProperty("question").GetProperty("formId").GetString();
-        var reply = await http.PostAsJsonAsync($"/api/sessions/{sessionId}/questions/{formId}", new { answers = new[] { answer } });
+        object body = extra is null
+            ? new { answers = new[] { answer } }
+            : new { answers = new[] { answer }, extra };
+        var reply = await http.PostAsJsonAsync($"/api/sessions/{sessionId}/questions/{formId}", body);
         Assert.True(reply.IsSuccessStatusCode, $"answer -> {(int)reply.StatusCode}");
+    }
+
+    private static async Task<string> WaitForBody(string needle, int tries = 150)
+    {
+        for (var i = 0; i < tries; i++)
+        {
+            // The first request that carried the note: later steps of the loop repeat the tool call after it.
+            var found = LoopingLlmHandler.Bodies.FirstOrDefault(b => b.Contains(needle, StringComparison.Ordinal));
+            if (found is not null) return found;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException($"No request body contained: {needle}");
     }
 
     [Fact]
@@ -278,6 +297,42 @@ public class LoopGuardRunTests : IDisposable
         Assert.False(cut.TryGetProperty("toolCalls", out _));
 
         await Answer(http, sessionId, card, "Stop");
+        await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
+    }
+
+    [Fact]
+    public async Task ContinueWithANoteForwardsItAfterTheToolResults()
+    {
+        LoopingLlmHandler.Bodies.Clear();
+        var (http, sessionId) = await Start("STEPLOOP check the file with a note");
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "question");
+        await Answer(http, sessionId, Card(session), "Continue", "stop re-reading and explain the cause");
+
+        // The accepted step ran and the note followed its tool result as a user message (never between call and result).
+        var body = await WaitForBody("The user added: stop re-reading and explain the cause");
+        Assert.True(
+            body.IndexOf("The user added: stop re-reading and explain the cause", StringComparison.Ordinal)
+                > body.LastIndexOf("\"role\":\"tool\"", StringComparison.Ordinal),
+            "the note must come after the step's tool result");
+
+        session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "question");
+        await Answer(http, sessionId, Card(session), "Stop");
+        await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
+    }
+
+    [Fact]
+    public async Task ContinueWithANoteForwardsItAfterAStreamCut()
+    {
+        LoopingLlmHandler.Bodies.Clear();
+        var (http, sessionId) = await Start("THINKLOOP decide what to do with a note");
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "question");
+        await Answer(http, sessionId, Card(session), "Continue", "try another approach");
+
+        var body = await WaitForBody("The user added: try another approach");
+        Assert.Contains("The loop guard cut off your previous reply", body);
+
+        session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "question");
+        await Answer(http, sessionId, Card(session), "Stop");
         await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
     }
 

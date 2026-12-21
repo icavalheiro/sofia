@@ -163,10 +163,12 @@ interface MessageDto {
   question?: {
     prompt: string; options: string[]; resolved?: string
     formId: string; fieldKey: string; multi: boolean
+    extra?: string          // optional note the user added ("Anything else you want to add?"); absent when skipped
   }
   questionSet?: {
     questions: { prompt: string; options: string[]; fieldKey: string; multi: boolean }[]
     answers?: (string | null)[]; confirmed?: boolean; formId: string
+    extra?: string          // optional note the user added ("Anything else you want to add?"); absent when skipped
   }
   error?: string
   summary?: boolean       // compaction summary card
@@ -231,6 +233,14 @@ message that made the call, so the prompt renders inside that reply (next to its
 tool-call cards) instead of as a separate message. If that message already hosts
 a card (several `question` calls in one step), the extra card gets its own
 synthetic message. Such card-only messages are never replayed to the model.
+Every question card (the tool's and the loop guard's) shows an optional
+"Anything else you want to add?" note: the answer request may carry it as `extra`
+(blank/whitespace is skipped), the server stores it on the card (`question.extra`
+/ `questionSet.extra`, shown in the resolved summary) and the `question` tool
+result appends `Additional note from the user: <note>` after its `Q:` / `A:`
+lines when the note is non-blank. The loop guard forwards the note on Continue
+(`The user added: <note>`: appended to the stream-cut nudge, or sent as a
+steering user message after the step's tool results).
 
 ## Workspaces and sessions
 
@@ -261,7 +271,7 @@ synthetic message. Such card-only messages are never replayed to the model.
 | `POST` | `/api/sessions/{id}/retry` | `{ messageId }` | `{ messageId }` (retries the exact message: a user message is removed and re-sent, an LLM message is regenerated from the history up to it; files restored) |
 | `POST` | `/api/sessions/{id}/branch` | `{ messageId }` | `SessionDto` with `messages` (new session in the same workspace titled "<title> (branch)", holding a copy of the history up to and including `messageId`; subagent conversations and file snapshots are copied too, workspace files are not forked; branching before a compaction unfolds the messages that summary had folded; `409` while a reply is running; the new session also arrives as `session.created`) |
 | `POST` | `/api/sessions/{id}/permissions/{requestId}` | `{ decision: 'once' \| 'always' \| 'reject' }` | `204` |
-| `POST` | `/api/sessions/{id}/questions/{formId}` | `{ answers: (string \| string[] \| null)[] }` | `204` |
+| `POST` | `/api/sessions/{id}/questions/{formId}` | `{ answers: (string \| string[] \| null)[], extra?: string }` | `204` (`extra` is the optional "Anything else you want to add?" note; omitted or blank means skipped) |
 | `GET` | `/api/sessions/{id}/diff` | – | `FileDiffDto[]` (files changed by this session; the ones Git ignores through `.gitignore` are left out — their snapshots stay, so reverting still restores them) |
 | `POST` | `/api/sessions/{id}/skills` | `{ skillId }` | `SessionDto` |
 | `DELETE` | `/api/sessions/{id}/skills/{skillId}` | – | `SessionDto` |

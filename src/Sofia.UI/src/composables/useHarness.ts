@@ -2072,18 +2072,23 @@ export function useHarness ()
   }
 
   /** Answers a single-question card. Multi-select questions accept several picks; the
-   *  server joins them into the stored answer. */
-  async function answerFormQuestion ( message: Message, option: string | string[] ): Promise<void>
+   *  server joins them into the stored answer. `extra` is the optional "anything else
+   *  you want to add?" note, sent only when the user typed something. */
+  async function answerFormQuestion ( message: Message, option: string | string[], extra?: string ): Promise<void>
   {
     const q = message.question;
     if ( !q || q.resolved ) return;
     const picks = Array.isArray( option ) ? option : [ option ];
     if ( picks.length === 0 ) return;
+    const note = extra?.trim() || undefined;
+    const previousExtra = q.extra;
     q.resolved = picks.join( ', ' );
+    q.extra = note;
     try
     {
       await api( 'POST', `/api/sessions/${ message.sessionId }/questions/${ q.formId }`, {
         answers: [ q.multi ? picks : picks[ 0 ] ],
+        extra: note,
       } );
     } catch ( e )
     {
@@ -2094,6 +2099,7 @@ export function useHarness ()
         return;
       }
       q.resolved = undefined;
+      q.extra = previousExtra;
       state.error = errorText( e );
     }
   }
@@ -2103,11 +2109,13 @@ export function useHarness ()
     return e instanceof Error && /no longer pending/i.test( e.message );
   }
 
-  async function confirmFormQuestions ( message: Message, picks: string[][] ): Promise<void>
+  async function confirmFormQuestions ( message: Message, picks: string[][], extra?: string ): Promise<void>
   {
     const qs = message.questionSet;
     if ( !qs || qs.confirmed ) return;
     const previousAnswers = qs.answers;
+    const previousExtra = qs.extra;
+    const note = extra?.trim() || undefined;
     const answers = qs.questions.map( ( q, i ) =>
     {
       const chosen = picks[ i ] ?? [];
@@ -2115,10 +2123,11 @@ export function useHarness ()
       return q.multi ? chosen : chosen[ 0 ];
     } );
     qs.answers = answers.map( ( a ) => ( Array.isArray( a ) ? a.join( ', ' ) : a ) );
+    qs.extra = note;
     qs.confirmed = true;
     try
     {
-      await api( 'POST', `/api/sessions/${ message.sessionId }/questions/${ qs.formId }`, { answers } );
+      await api( 'POST', `/api/sessions/${ message.sessionId }/questions/${ qs.formId }`, { answers, extra: note } );
     } catch ( e )
     {
       if ( isStalePrompt( e ) )
@@ -2128,6 +2137,7 @@ export function useHarness ()
       }
       qs.confirmed = false;
       qs.answers = previousAnswers;
+      qs.extra = previousExtra;
       state.error = errorText( e );
     }
   }

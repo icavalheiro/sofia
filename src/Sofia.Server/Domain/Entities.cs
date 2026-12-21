@@ -217,6 +217,8 @@ public sealed class QuestionCard
     public string FormId { get; set; } = "";
     public string FieldKey { get; set; } = "answer";
     public bool Multi { get; set; }
+    /// <summary>Optional note the user added next to the answer ("Anything else you want to add?").</summary>
+    public string? Extra { get; set; }
 }
 
 public sealed class QuestionItem
@@ -233,6 +235,8 @@ public sealed class QuestionSetCard
     public List<string?>? Answers { get; set; }
     public bool? Confirmed { get; set; }
     public string FormId { get; set; } = "";
+    /// <summary>Optional note the user added next to the answers ("Anything else you want to add?").</summary>
+    public string? Extra { get; set; }
 }
 
 /// <summary>One key/value pair of a workspace's `memory` store; never injected into the system prompt.</summary>

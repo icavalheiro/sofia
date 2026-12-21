@@ -37,6 +37,9 @@ public sealed record ToolResult(string Output, bool IsError = false, List<Attach
 
 public sealed record QuestionRequest(string Prompt, List<string> Options, bool Multi);
 
+/// <summary>What the user answered: one value per question, plus an optional note they added next to the answers.</summary>
+public sealed record QuestionReply(List<string> Answers, string? Extra);
+
 public sealed record SubagentRequest(string Agent, string Description, string Prompt, string? Model = null, bool Background = false);
 
 public sealed class SubagentInfo
@@ -55,7 +58,7 @@ public sealed class SubagentInfo
 public interface IToolHost
 {
     /// <summary>Shows the question cards on the message that made the call, so they read as part of that reply.</summary>
-    Task<List<string>> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct);
+    Task<QuestionReply> AskAsync(ToolContext ctx, List<QuestionRequest> questions, CancellationToken ct);
     Task<string> RunSubagentAsync(ToolContext ctx, string agent, string description, string prompt, CancellationToken ct);
     Task<string> SpawnSubagentAsync(ToolContext ctx, SubagentRequest request, CancellationToken ct);
     IReadOnlyList<SubagentInfo> ListSubagents(ToolContext ctx);

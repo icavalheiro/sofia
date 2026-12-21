@@ -25,7 +25,12 @@ public sealed record UpdateSessionRequest(string? Title, string? ModelId, string
 public sealed record CommandRequest(string Name, string? Arguments, List<string>? Attachments = null);
 public sealed record RevertRequest(string MessageId);
 public sealed record PermissionReplyRequest(string Decision);
-public sealed record AnswerRequest(List<JsonElement?> Answers);
+/// <summary>Answer to a question card: one value per question plus an optional "anything else you want to add?" note.</summary>
+public sealed class AnswerRequest
+{
+    public List<JsonElement?>? Answers { get; set; }
+    public string? Extra { get; set; }
+}
 public sealed record SkillRequest(string SkillId);
 public sealed record SessionMcpRequest(string? Name, string? Transport, string? Command, List<string>? Args, string? Url, string? Token, Dictionary<string, string>? Env);
 public sealed record ImportRequest(string? WorkspaceId, Session Info, List<Message>? Messages);
@@ -255,7 +260,7 @@ public static class SessionEndpoints
 
         api.MapPost("/sessions/{id}/questions/{formId}", (string id, string formId, AnswerRequest body, AgentService agents) =>
         {
-            agents.Answer(id, formId, body.Answers ?? []);
+            agents.Answer(id, formId, body.Answers ?? [], body.Extra);
             return Results.NoContent();
         });
 

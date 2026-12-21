@@ -119,6 +119,9 @@ const en: Dict = {
   'q.edit': 'Edit answer',
   'q.multiHint': 'Pick one or more',
   'q.freePlaceholder': 'Or type your own answer and press Enter',
+  'q.extraPrompt': 'Anything else you want to add?',
+  'q.extraPlaceholder': 'Optional — extra context, constraints or corrections for the agent',
+  'q.extraSkip': 'Skip',
 
   'img.download': 'Download',
   'img.close': 'Close',
@@ -443,6 +446,9 @@ const pt: Dict = {
   'q.edit': 'Editar resposta',
   'q.multiHint': 'Escolha uma ou mais',
   'q.freePlaceholder': 'Ou escreva sua resposta e tecle Enter',
+  'q.extraPrompt': 'Mais alguma coisa que queira acrescentar?',
+  'q.extraPlaceholder': 'Opcional — contexto, restrições ou correções para o agente',
+  'q.extraSkip': 'Pular',
 
   'img.download': 'Baixar',
   'img.close': 'Fechar',
@@ -760,6 +766,9 @@ const es: Dict = {
   'q.back': 'Atrás',
   'q.edit': 'Editar respuesta',
   'q.multiHint': 'Elige una o más',
+  'q.extraPrompt': '¿Algo más que quieras añadir?',
+  'q.extraPlaceholder': 'Opcional — contexto, restricciones o correcciones para el agente',
+  'q.extraSkip': 'Omitir',
 
   'img.download': 'Descargar',
   'img.close': 'Cerrar',
@@ -1022,6 +1031,9 @@ const fr: Dict = {
   'q.back': 'Retour',
   'q.edit': 'Modifier la réponse',
   'q.multiHint': 'Choisissez une ou plusieurs',
+  'q.extraPrompt': 'Autre chose à ajouter ?',
+  'q.extraPlaceholder': 'Facultatif — contexte, contraintes ou corrections pour l\'agent',
+  'q.extraSkip': 'Passer',
 
   'img.download': 'Télécharger',
   'img.close': 'Fermer',
@@ -1284,6 +1296,9 @@ const zh: Dict = {
   'q.back': '返回',
   'q.edit': '编辑回答',
   'q.multiHint': '可选择一个或多个',
+  'q.extraPrompt': '还有什么想补充的吗？',
+  'q.extraPlaceholder': '可选 — 给代理的额外背景、限制或更正',
+  'q.extraSkip': '跳过',
 
   'img.download': '下载',
   'img.close': '关闭',
@@ -1543,6 +1558,9 @@ const ja: Dict = {
   'q.back': '戻る',
   'q.edit': '回答を編集',
   'q.multiHint': '1つ以上選択',
+  'q.extraPrompt': '他に追加したいことはありますか？',
+  'q.extraPlaceholder': '任意 — エージェントへの補足情報、制約、修正',
+  'q.extraSkip': 'スキップ',
 
   'img.download': 'ダウンロード',
   'img.close': '閉じる',
