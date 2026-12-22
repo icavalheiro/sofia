@@ -298,8 +298,12 @@ shown unchanged.
 their status, sends a follow-up (`send`), interrupts them (`interrupt`) and waits
 for them (`wait` with `ids`/`any`/`timeout`); when a background subagent finishes,
 the parent gets a notice carrying its report (queued as a hidden prompt while the
-parent is mid-run). The `wait` tool covers the same ground so the model does not
-have to remember two names: `wait {seconds:N}` sleeps, while `wait {agents:[ids]}`
+parent is mid-run). The notice is skipped when a `wait`/`agents wait` call already
+delivered the report — or is blocking on it, in which case its tool result carries
+the report — and a notice queued just before a wait read the report is withdrawn
+before it reaches the model, so the report is never sent twice. The `wait` tool
+covers the same ground so the model does not have to remember two names:
+`wait {seconds:N}` sleeps, while `wait {agents:[ids]}`
 (`agents: []` = every tracked subagent, plus the optional `any`/`timeout`) blocks
 on the same `SessionRun.WaitSubagentsAsync` and returns one `[id] done: <report>`
 / `still running` line per subagent.

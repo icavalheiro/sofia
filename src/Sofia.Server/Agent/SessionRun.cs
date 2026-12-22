@@ -86,7 +86,7 @@ public sealed class SessionRun : IToolHost
     /// <summary>A permission card plus the resource it grants, when the grant is scoped to one native window.</summary>
     private sealed record PendingPermission(TaskCompletionSource<string> Tcs, Message Card, string? ResourceKey);
     private readonly ConcurrentDictionary<string, (TaskCompletionSource<QuestionReply> Tcs, Message Card)> _questions = new();
-    private readonly ConcurrentDictionary<string, (SubagentInfo Info, SessionRun Run, TaskCompletionSource<string?> Completion)> _subagentRuns = new();
+    private readonly ConcurrentDictionary<string, SubagentEntry> _subagentRuns = new();
     /// <summary>Clock of the request in flight: start → end, minus the time the user spent answering.</summary>
     private readonly TurnClock _turn = new();
     private bool _finished;
@@ -1813,6 +1813,25 @@ public sealed class SessionRun : IToolHost
 
     // --- subagents ----------------------------------------------------------------
 
+    /// <summary>
+    /// One tracked child run plus the handshake that keeps its report from reaching the model twice: once as a tool
+    /// result (a <c>wait</c> call) and once as the completion notice queued when a background run finishes.
+    /// </summary>
+    private sealed class SubagentEntry(SubagentInfo info, SessionRun run, TaskCompletionSource<string?> completion)
+    {
+        public SubagentInfo Info { get; } = info;
+        public SessionRun Run { get; } = run;
+        public TaskCompletionSource<string?> Completion { get; } = completion;
+        /// <summary>Guards <see cref="Awaiters"/>, <see cref="Delivered"/> and <see cref="NoticeId"/>.</summary>
+        public readonly object Handshake = new();
+        /// <summary>Tool waits currently awaiting this report: while one awaits, the wait itself delivers it.</summary>
+        public int Awaiters;
+        /// <summary>The report already reached the model in a tool result, so the notice must not repeat it.</summary>
+        public bool Delivered;
+        /// <summary>Message id of the queued completion notice, so a later wait can withdraw it before it is sent.</summary>
+        public string? NoticeId;
+    }
+
     public async Task<string> RunSubagentAsync(ToolContext ctx, string agent, string description, string prompt, CancellationToken ct) =>
         await SpawnSubagentAsync(ctx, new SubagentRequest(agent, description, prompt, null, false), ct);
 
@@ -1868,8 +1887,8 @@ public sealed class SessionRun : IToolHost
             Background = request.Background,
             Status = "running",
         };
-        // store extra in a parallel dictionary? Use Tag via Run? We'll keep a local map on root.
-        Root._subagentRuns[child.Id] = (state, run, completion);
+        var entry = new SubagentEntry(state, run, completion);
+        Root._subagentRuns[child.Id] = entry;
 
         run.TryEnqueue(new PendingPrompt(Ids.New("msg"), "prompt", prompt, null, []) { Announce = false }, steer: false);
 
@@ -1885,7 +1904,7 @@ public sealed class SessionRun : IToolHost
             if (warning is not null) final = warning + "\n" + final;
             state.Status = run.LastError is null ? "done" : "error";
             state.LastReportPreview = Text.Truncate(final, 200);
-            Root._subagentRuns[child.Id].Completion.TrySetResult(final);
+            completion.TrySetResult(final);
             return final;
         }
 
@@ -1900,16 +1919,14 @@ public sealed class SessionRun : IToolHost
                 if (run.LastError is not null) final = $"Subagent failed: {run.LastError}";
                 state.Status = run.LastError is null ? "done" : "error";
                 state.LastReportPreview = Text.Truncate(final, 200);
-                Root._subagentRuns[child.Id].Completion.TrySetResult(final);
-                var notice = $"Subagent {child.Id} finished: {Text.Truncate(final, 1000)}";
-                if (Root.IsFinished) _agents.Prompt(Root.Session.Id, new PromptInput("Subagent finished"), notice);
-                else Root.TryEnqueue(new PendingPrompt(Ids.New("msg"), "prompt", notice, null, []) { Announce = false }, steer: false);
+                completion.TrySetResult(final);
+                NotifySubagentFinished(entry, child.Id, final);
             }
             catch (Exception ex)
             {
                 state.Status = "error";
                 state.LastReportPreview = Text.Truncate(ex.Message, 200);
-                Root._subagentRuns[child.Id].Completion.TrySetException(ex);
+                completion.TrySetException(ex);
             }
         }, Root._cts.Token);
 
@@ -1919,15 +1936,34 @@ public sealed class SessionRun : IToolHost
         return started;
     }
 
+    /// <summary>
+    /// Tells the parent that a background subagent finished, unless the report already reaches the model another way:
+    /// a <c>wait</c> (or the <c>agents</c> tool) awaiting it returns the report itself, and one that ran earlier marked
+    /// the entry delivered. The notice is a queued prompt, so sending it after a tool result would duplicate the report.
+    /// </summary>
+    private void NotifySubagentFinished(SubagentEntry entry, string id, string final)
+    {
+        var notice = $"Subagent {id} finished: {Text.Truncate(final, 1000)}";
+        var noticeId = Ids.New("msg");
+        bool queued;
+        lock (entry.Handshake)
+        {
+            if (entry.Awaiters > 0 || entry.Delivered) return;
+            entry.NoticeId = noticeId;
+            // Enqueued under the handshake, so a wait that reads the report afterwards can still withdraw it.
+            queued = !Root.IsFinished && Root.TryEnqueue(new PendingPrompt(noticeId, "prompt", notice, null, []) { Announce = false }, steer: false);
+        }
+        if (!queued) _agents.Prompt(Root.Session.Id, new PromptInput("Subagent finished"), notice);
+    }
+
     public IReadOnlyList<SubagentInfo> ListSubagents(ToolContext ctx)
     {
         var list = new List<SubagentInfo>();
-        foreach (var kv in Root._subagentRuns)
+        foreach (var entry in Root._subagentRuns.Values)
         {
-            var (info, run, _) = kv.Value;
-            info.Status = run.IsFinished ? (run.LastError is null ? "done" : "error") : "running";
-            info.Queued = run.Session.Queued;
-            list.Add(info);
+            entry.Info.Status = entry.Run.IsFinished ? (entry.Run.LastError is null ? "done" : "error") : "running";
+            entry.Info.Queued = entry.Run.Session.Queued;
+            list.Add(entry.Info);
         }
         return list;
     }
@@ -1947,8 +1983,9 @@ public sealed class SessionRun : IToolHost
         var newRun = _agents.CreateChildRun(session, Workspace, Root, Root._cts.Token);
         var newCompletion = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var newInfo = new SubagentInfo { Id = id, Description = entry.Info.Description, Agent = entry.Info.Agent, Model = entry.Info.Model, Background = entry.Info.Background, Status = "running" };
+        var next = new SubagentEntry(newInfo, newRun, newCompletion);
         newRun.TryEnqueue(new PendingPrompt(Ids.New("msg"), "prompt", text, null, []) { Announce = false }, steer);
-        Root._subagentRuns[id] = (newInfo, newRun, newCompletion);
+        Root._subagentRuns[id] = next;
         _ = Task.Run(async () =>
         {
             try
@@ -1978,39 +2015,61 @@ public sealed class SessionRun : IToolHost
         var entries = targets.Where(id => Root._subagentRuns.ContainsKey(id)).Select(id => (Id: id, Entry: Root._subagentRuns[id])).ToList();
         if (entries.Count == 0) return "No subagents to wait for.";
 
+        // Registered as an active waiter on every target before blocking: a subagent finishing while awaited hands
+        // its report to this tool result, so its completion notice is skipped (or withdrawn below if already queued).
+        foreach (var (_, entry) in entries) lock (entry.Handshake) entry.Awaiters++;
+
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-
-        if (any)
+        try
         {
-            var tasks = entries.Select(e => e.Entry.Completion.Task).ToList();
-            try { await Task.WhenAny(tasks.Append(Task.Delay(Timeout.Infinite, timeoutCts.Token))); }
-            catch (OperationCanceledException) { }
-        }
-        else
-        {
-            try { await Task.WhenAll(entries.Select(e => e.Entry.Completion.Task)).WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), ct); }
-            catch (TimeoutException) { }
-            catch (OperationCanceledException) { }
-        }
-
-        var sb = new StringBuilder();
-        foreach (var (id, entry) in entries)
-        {
-            if (entry.Completion.Task.IsCompletedSuccessfully)
+            if (any)
             {
-                var report = entry.Completion.Task.Result ?? "(no report)";
-                sb.AppendLine($"[{id}] done: {Text.Truncate(report, 500)}");
-            }
-            else if (entry.Completion.Task.IsFaulted)
-            {
-                sb.AppendLine($"[{id}] error: {entry.Completion.Task.Exception?.GetBaseException().Message}");
+                var tasks = entries.Select(e => e.Entry.Completion.Task).ToList();
+                try { await Task.WhenAny(tasks.Append(Task.Delay(Timeout.Infinite, timeoutCts.Token))); }
+                catch (OperationCanceledException) { }
             }
             else
             {
-                sb.AppendLine($"[{id}] still running");
+                try { await Task.WhenAll(entries.Select(e => e.Entry.Completion.Task)).WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), ct); }
+                catch (TimeoutException) { }
+                catch (OperationCanceledException) { }
             }
         }
+        catch
+        {
+            foreach (var (_, entry) in entries) lock (entry.Handshake) entry.Awaiters--;
+            throw;
+        }
+
+        var sb = new StringBuilder();
+        var noticeIds = new List<string>();
+        foreach (var (id, entry) in entries)
+        {
+            lock (entry.Handshake)
+            {
+                entry.Awaiters--;
+                if (entry.Completion.Task.IsCompletedSuccessfully)
+                {
+                    // The report is in this tool result: the model already read it, so no notice may repeat it.
+                    entry.Delivered = true;
+                    if (entry.NoticeId is { } noticeId) noticeIds.Add(noticeId);
+                    entry.NoticeId = null;
+                    var report = entry.Completion.Task.Result ?? "(no report)";
+                    sb.AppendLine($"[{id}] done: {Text.Truncate(report, 500)}");
+                }
+                else if (entry.Completion.Task.IsFaulted)
+                {
+                    sb.AppendLine($"[{id}] error: {entry.Completion.Task.Exception?.GetBaseException().Message}");
+                }
+                else
+                {
+                    sb.AppendLine($"[{id}] still running");
+                }
+            }
+        }
+        // A notice queued before this wait read the report is withdrawn while it is still a pending prompt.
+        foreach (var noticeId in noticeIds) Root.TryRemoveQueued(noticeId);
         return sb.ToString().TrimEnd();
     }
 

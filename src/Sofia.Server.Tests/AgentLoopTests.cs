@@ -89,6 +89,22 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
                 Content = new StringContent($"data: {note}\n\ndata: {stop}\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream"),
             };
         }
+        // Background subagent tests: the parent delegates, then waits for the report (BGWAITMARKER) or ends its turn
+        // and gets the completion notice (BGBACKGROUND). The child is a one-step plain-text answer.
+        if (body.Contains("BGWAITMARKER", StringComparison.Ordinal))
+        {
+            if (body.Contains("BGREPORTTOKEN", StringComparison.Ordinal)) return Sse(NotedScript);
+            if (body.Contains("BGWAITDESC", StringComparison.Ordinal)) return Sse(BgWaitScript());
+            return Sse(BgTaskScript("BGCHILD-A report the answer", "BGWAITDESC"));
+        }
+        if (body.Contains("BGBACKGROUND", StringComparison.Ordinal))
+        {
+            if (body.Contains("BGREPORTTOKEN", StringComparison.Ordinal)) return Sse(NotedScript);
+            if (body.Contains("BGBACKGROUNDDESC", StringComparison.Ordinal)) return Sse(TextAnswerScript);
+            return Sse(BgTaskScript("BGCHILD-B report the answer", "BGBACKGROUNDDESC"));
+        }
+        if (body.Contains("BGCHILD-A", StringComparison.Ordinal) || body.Contains("BGCHILD-B", StringComparison.Ordinal))
+            return Sse(SubagentReportScript);
         string[] chunks = body.Contains("\"role\":\"tool\"", StringComparison.Ordinal)
             ?
             [
@@ -166,6 +182,45 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
         """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"CALLID","function":{"name":"write","arguments":""}}]}}]}""".Replace("CALLID", id),
         "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":" + JsonSerializer.Serialize(arguments) + "}}]}}]}",
         """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+    ];
+
+    /// <summary>One tool call of any name whose arguments object is <paramref name="arguments"/> (JSON text).</summary>
+    private static string[] ToolCallScript(string id, string name, string arguments) =>
+    [
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":" + JsonSerializer.Serialize(id) + ",\"function\":{\"name\":" + JsonSerializer.Serialize(name) + ",\"arguments\":\"\"}}]}}]}",
+        "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":" + JsonSerializer.Serialize(arguments) + "}}]}}]}",
+        """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+    ];
+
+    /// <summary>The parent delegates to a background subagent and ends the step.</summary>
+    private static string[] BgTaskScript(string prompt, string description)
+    {
+        var arguments = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["description"] = description,
+            ["prompt"] = prompt,
+            ["agent"] = "explore",
+            ["background"] = true,
+        });
+        return ToolCallScript("call_bg_task", "task", arguments);
+    }
+
+    /// <summary>The parent waits for every tracked subagent through the `wait` tool.</summary>
+    private static string[] BgWaitScript() =>
+        ToolCallScript("call_bg_wait", "wait", JsonSerializer.Serialize(new Dictionary<string, object> { ["agents"] = Array.Empty<string>() }));
+
+    /// <summary>The child subagent's whole run: one plain-text report.</summary>
+    private static string[] SubagentReportScript =>
+    [
+        """{"choices":[{"index":0,"delta":{"content":"Subagent report: BGREPORTTOKEN"}}]}""",
+        """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+    ];
+
+    /// <summary>Plain-text answer to a report the model already read.</summary>
+    private static string[] NotedScript =>
+    [
+        """{"choices":[{"index":0,"delta":{"content":"Noted"}}]}""",
+        """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
     ];
 
     /// <summary>
@@ -603,6 +658,64 @@ public sealed class AgentLoopTests : IDisposable
         var turnMs = session.GetProperty("lastTurnMs").GetInt64();
         Assert.True(turnMs > 0, $"lastTurnMs={turnMs}");
         Assert.True(turnMs < 900, $"lastTurnMs={turnMs} includes the wait on the card");
+    }
+
+    [Fact]
+    public async Task AwaitedBackgroundSubagentReportIsNotQueuedAgainAsANotice()
+    {
+        var http = _factory.CreateClient();
+        var provider = await Post(http, "/api/providers", new { name = "Fake", type = "openai", baseUrl = "http://fake.llm/v1", apiKey = "test" });
+        var modelId = $"{provider.GetProperty("id").GetString()}/fake-model";
+        var workspace = await Post(http, "/api/workspaces", new { kind = "folder", path = _project });
+        var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
+
+        // The parent delegates in the background, then reads the report through `wait` in the same turn.
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "BGWAITMARKER delegate and wait", modelId, permissionMode = "full" });
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle"
+            && Count(s, m => m.GetProperty("role").GetString() == "assistant" && m.TryGetProperty("text", out var t) && t.GetString() == "Noted") == 1);
+
+        var messages = session.GetProperty("messages").EnumerateArray().ToList();
+        var wait = messages.Where(m => m.TryGetProperty("toolCalls", out _))
+            .SelectMany(m => m.GetProperty("toolCalls").EnumerateArray())
+            .Single(c => c.GetProperty("name").GetString() == "wait");
+        Assert.Contains("BGREPORTTOKEN", wait.GetProperty("output").GetString());
+
+        // The report reached the model in the tool result, so no completion notice was queued (or sent) to repeat it.
+        Assert.DoesNotContain(messages, IsSubagentNotice);
+        Assert.DoesNotContain(FakeLlmHandler.Bodies, b => b.Contains("BGWAITMARKER", StringComparison.Ordinal)
+            && b.Contains("finished: Subagent report", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task UnawaitedBackgroundSubagentReportArrivesAsANotice()
+    {
+        var http = _factory.CreateClient();
+        var provider = await Post(http, "/api/providers", new { name = "Fake", type = "openai", baseUrl = "http://fake.llm/v1", apiKey = "test" });
+        var modelId = $"{provider.GetProperty("id").GetString()}/fake-model";
+        var workspace = await Post(http, "/api/workspaces", new { kind = "folder", path = _project });
+        var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
+
+        // The parent delegates in the background and ends its turn: only the notice can tell it the report.
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "BGBACKGROUND delegate and finish", modelId, permissionMode = "full" });
+        var session = await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle"
+            && s.GetProperty("messages").EnumerateArray().Any(IsSubagentNotice)
+            && Count(s, m => m.GetProperty("role").GetString() == "assistant" && m.TryGetProperty("text", out var t) && t.GetString() == "Noted") == 1);
+
+        // Whatever the timing (notice queued mid-run or waking an idle parent), the model received the report.
+        Assert.Contains(FakeLlmHandler.Bodies, b => b.Contains("BGBACKGROUND", StringComparison.Ordinal)
+            && b.Contains("finished: Subagent report: BGREPORTTOKEN", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A completion notice sent to the parent: queued mid-run it is the "Subagent &lt;id&gt; finished: ..." prompt; waking
+    /// an idle parent it displays as "Subagent finished" while the report rides in the expanded text.
+    /// </summary>
+    private static bool IsSubagentNotice(JsonElement message)
+    {
+        if (message.GetProperty("role").GetString() != "user") return false;
+        if (!message.TryGetProperty("text", out var text) || text.GetString() is not { } body) return false;
+        return body == "Subagent finished"
+            || (body.StartsWith("Subagent ", StringComparison.Ordinal) && body.Contains("finished:", StringComparison.Ordinal));
     }
 
     private const string NoteText = "Tests run with dotnet test Sofia.slnx here.";
