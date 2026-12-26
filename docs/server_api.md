@@ -143,6 +143,19 @@ interface ToolCallDto {
   childModelId?: string  // task tool: model used by the subagent
   childBackground?: boolean // task tool: whether the subagent was spawned in the background
   images?: AttachmentDto[] // media the tool produced: screenshots, or images/audio/video from `read` (served from /api/attachments/{id})
+  shown?: ShowItemDto[]  // items the `show_user` tool presented in the chat popup; also drives the reopen buttons
+}
+
+interface ShowItemDto {
+  id: string             // 'show_…'; used in the content/asset URLs
+  kind: 'image' | 'video' | 'audio' | 'html' | 'url'
+  title: string
+  caption?: string
+  name: string           // file name or host
+  mime: string
+  size: string           // human readable
+  bytes: number
+  url: string            // '/api/show/{id}/content', '/api/show/{id}/asset/{path}', or an absolute http(s) URL
 }
 
 interface MessageDto {
@@ -761,6 +774,39 @@ interface FileDiffDto {
   status: 'added' | 'deleted' | 'modified'
 }
 ```
+
+## Presentations (`show_user`)
+
+The `show_user` tool (`ToolKind.Interactive`, no approval card; available to the
+builtin `build` and `plan` agents) presents images, videos, audio, HTML pages
+and web pages to the user in a Lightroom-style popup inside the chat window.
+A successful call stores its items on `ToolCallDto.shown` (persisted with the
+message, so the reopen buttons work after a reload or restart), and the web UI
+opens the popup automatically for a live call in the active conversation. The
+tool returns only a short confirmation to the model — never the content.
+
+Arguments (give one of `path`/`url`/`html`, or up to 12 items in `items`):
+`path` (local image, video, audio or HTML; relative to the working directory or
+absolute), `url` (absolute http(s) URL), `html` (inline HTML document), and
+optional `title` / `caption` per item.
+
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/api/show/{id}/content` | Local image/video/audio file (range-enabled; `?download=1` sets an attachment disposition) |
+| `GET` | `/api/show/{id}/asset/{path}` | HTML entry page or a relative asset, confined to the page's root folder (the workspace root when the page is inside it, else the page's own folder; traversal is rejected with 404) |
+
+Notes:
+- Metadata lives in `~/.sofia/show/<id>.json` (and inline HTML in `<id>.html`);
+  there is no SQLite table.
+- HTML and SVG responses carry `Content-Security-Policy: sandbox allow-scripts
+  allow-forms allow-modals allow-popups allow-downloads allow-presentation` and
+  the popup iframe uses the same sandbox **without** `allow-same-origin`, so a
+  shown page can never read the harness UI, storage or loopback API.
+- Remote clients pass the pairing token through `serverUrl()`; the HTML entry
+  URL carries it, but relative assets loaded by the iframe cannot send it, so
+  multi-file HTML with relative assets is only fully functional on loopback.
+- External pages that refuse embedding (`X-Frame-Options` / CSP) can always be
+  opened in a new tab from the popup.
 
 ## Server config
 

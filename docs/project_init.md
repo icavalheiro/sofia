@@ -27,7 +27,7 @@ src/Sofia.Server/
 │                              #   discovery, model catalog, limits/pricing table
 ├── Tools/                     # read, write, edit, apply_patch (Codex-style patches + PatchParser +
 │                              #   ReadTracker), ls, find, grep, bash/powershell, web_fetch, web_search,
-│                              #   browser, godot, godot_editor, question, task, skill, notes, memory, sofia_info
+│                              #   browser, godot, godot_editor, question, show_user, task, skill, notes, memory, sofia_info
 ├── Godot/                     # GodotEngine (engine discovery, headless operations runner, game/editor
 │                              #   processes), GodotBridge (loopback TCP server the addon dials out to),
 │                              #   GodotBridgeInstaller (writes addons/sofia_bridge and project.godot), and the
@@ -52,7 +52,7 @@ src/Sofia.Server.Tests/        # xUnit: unit tests + in-process agent-loop test
 ```
 
 Data lives in `~/.sofia` (override with `SOFIA_HOME`): `sofia.sqlite` (SQLite),
-`attachments/`, plus optional `AGENTS.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`,
+`attachments/`, `show/` (show_user metadata and inline HTML), plus optional `AGENTS.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`,
 `skills/`, `commands/` (and legacy `prompts/`) and `agents/`. Settings,
 providers and MCP servers live in the database, not in files.
 

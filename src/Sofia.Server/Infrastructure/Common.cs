@@ -16,6 +16,8 @@ public sealed class SofiaOptions
 
     public string DbPath => Path.Combine(DataDir, "sofia.sqlite");
     public string AttachmentsDir => Path.Combine(DataDir, "attachments");
+    /// <summary>Metadata and inline pages presented by the show_user tool.</summary>
+    public string ShowDir => Path.Combine(DataDir, "show");
     public string SkillsDir => Path.Combine(DataDir, "skills");
     public string PromptsDir => Path.Combine(DataDir, "prompts");
     public string CommandsDir => Path.Combine(DataDir, "commands");
@@ -40,6 +42,7 @@ public sealed class SofiaOptions
     {
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(AttachmentsDir);
+        Directory.CreateDirectory(ShowDir);
     }
 }
 

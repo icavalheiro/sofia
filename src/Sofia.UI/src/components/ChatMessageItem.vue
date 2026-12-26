@@ -6,6 +6,7 @@ import MarkdownText from '@/components/MarkdownText.vue'
 import SofiaIcon from '@/components/SofiaIcon.vue'
 import { useHarness } from '@/composables/useHarness'
 import { useQuestionDrafts } from '@/composables/useQuestionDrafts'
+import { useShowViewer } from '@/composables/useShowViewer'
 import { useI18n } from '@/i18n'
 import { api, serverUrl } from '@/services/sofia'
 import { cacheDiagnosisTemplate } from '@/services/cacheHealth'
@@ -18,6 +19,7 @@ import type {
   EditorContextDto,
   KnowledgeEntryDto,
   Message,
+  ShowItem,
   ToolCall,
 } from '@/types'
 
@@ -31,6 +33,7 @@ const props = defineProps<{
 const { t } = useI18n()
 const { resolvePermissionRequest, answerFormQuestion, confirmFormQuestions, revertMessage, branchMessage, retryMessage, openConversation, removeQueuedMessage, openEditorFile } =
   useHarness()
+const { openShow } = useShowViewer()
 
 /** Hover text of an editor-context chip: the file, its language and the code the model saw. */
 function editorContextTitle(e: EditorContextDto): string {
@@ -67,9 +70,10 @@ function toggleReasoning(): void {
 // Tool cards are expanded by default; only the ids the user folded are tracked.
 const collapsedTools = reactive(new Set<string>())
 
-// Tools that render their own card in the message (the question prompt) fold
-// their call away by default, so the card — not the raw arguments — reads first.
-const SELF_CARD_TOOLS = new Set(['question'])
+// Tools that render their own card in the message (the question prompt, or the
+// show_user presentation card) fold their call away by default, so the card —
+// not the raw arguments — reads first.
+const SELF_CARD_TOOLS = new Set(['question', 'show_user'])
 
 function toggleTool(id: string): void {
   if (!collapsedTools.delete(id)) collapsedTools.add(id)
@@ -115,11 +119,27 @@ const ICON_FOR_KIND: Record<AttachmentKind, string> = {
 }
 
 function toolIcon(name: string): string {
+  if (name === 'show_user') return 'image'
   if (name.startsWith('read') || name.startsWith('write') || name.includes('file')) return 'file'
   if (name.includes('command') || name.includes('run') || name.includes('shell')) return 'terminal'
   if (name.includes('search') || name.includes('fetch') || name === 'browser') return 'globe'
   if (name.includes('edit') || name === 'apply_patch') return 'code'
   return 'box'
+}
+
+function showKindIcon(kind: ShowItem['kind']): string {
+  switch (kind) {
+    case 'image': return 'image'
+    case 'video': return 'video'
+    case 'audio': return 'music'
+    case 'html': return 'code'
+    default: return 'globe'
+  }
+}
+
+/** Reopens the popup on one item of a show_user call's gallery. */
+function openShown(tc: ToolCall, index: number): void {
+  if (tc.shown?.length) openShow(tc.shown, index)
 }
 
 // --- diff-coloured output for file-writing tools ------------------------------
@@ -565,7 +585,43 @@ function closeLightbox(): void {
 
       <!-- Tool invocations (success + failure); each card folds to its header. -->
       <div v-if="message.toolCalls?.length" class="tool-list">
-        <div v-for="tc in message.toolCalls" :key="tc.id" class="tool" :class="`tool--${tc.status}`">
+        <template v-for="tc in message.toolCalls" :key="tc.id">
+          <!-- show_user presentation card: a persistent reopen button per shown item. -->
+          <div v-if="tc.name === 'show_user' && tc.shown?.length" class="show-card">
+            <div class="show-card-head">
+              <SofiaIcon name="image" :size="'0.9rem'" />
+              <span class="show-card-label">{{ t('show.cardTitle') }}</span>
+              <span v-if="tc.shown.length > 1" class="show-card-count">{{ tc.shown.length }}</span>
+            </div>
+            <div class="show-card-list">
+              <button
+                v-for="(show, index) in tc.shown"
+                :key="show.id"
+                class="show-card-item"
+                type="button"
+                :title="show.title"
+                @click="openShown(tc, index)"
+              >
+                <span class="show-card-thumb" :class="`show-card-thumb--${show.kind}`">
+                  <img
+                    v-if="show.kind === 'image'"
+                    :src="serverUrl(show.url)"
+                    alt=""
+                    loading="lazy"
+                    draggable="false"
+                  />
+                  <SofiaIcon v-else :name="showKindIcon(show.kind)" :size="'1rem'" />
+                </span>
+                <span class="show-card-text">
+                  <span class="show-card-title sofia-truncate">{{ show.title }}</span>
+                  <span class="show-card-sub sofia-truncate">{{ show.caption || show.name || show.kind }}</span>
+                </span>
+                <SofiaIcon class="show-card-go" name="chevronRight" :size="'0.8rem'" />
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="tool" :class="`tool--${tc.status}`">
           <div
             class="tool-head"
             role="button"
@@ -669,7 +725,8 @@ function closeLightbox(): void {
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        </template>
       </div>
 
       <!-- Image attachments render as thumbnails (click to open fullscreen). -->
@@ -1479,6 +1536,115 @@ function closeLightbox(): void {
   flex-direction: column;
   gap: 0.5rem;
   margin-bottom: 0.6rem;
+}
+
+/* --- show_user presentation card (reopens the popup) --------------------- */
+.show-card {
+  border: 1px solid var(--sofia-border);
+  border-left: 2px solid var(--sofia-primary);
+  border-radius: 10px;
+  background: var(--sofia-surface-2);
+  padding: 0.5rem 0.65rem;
+  overflow: hidden;
+}
+
+.show-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.45rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sofia-text-muted);
+}
+
+.show-card-head svg {
+  color: var(--sofia-primary);
+}
+
+.show-card-count {
+  margin-left: auto;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--sofia-surface-3);
+  letter-spacing: 0;
+  font-size: 0.65rem;
+}
+
+.show-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.show-card-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--sofia-border);
+  border-radius: 8px;
+  background: var(--sofia-surface);
+  color: var(--sofia-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.show-card-item:hover {
+  border-color: var(--sofia-primary);
+  background: var(--sofia-primary-soft);
+}
+
+.show-card-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 3.25rem;
+  height: 2.25rem;
+  overflow: hidden;
+  border: 1px solid var(--sofia-border);
+  border-radius: 6px;
+  background: #111;
+  color: #d8c0a8;
+}
+
+.show-card-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.show-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.show-card-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.show-card-sub {
+  font-size: 0.6875rem;
+  color: var(--sofia-text-faint);
+}
+
+.show-card-go {
+  flex-shrink: 0;
+  color: var(--sofia-text-faint);
+}
+
+.show-card-item:hover .show-card-go {
+  color: var(--sofia-primary);
 }
 
 .tool {

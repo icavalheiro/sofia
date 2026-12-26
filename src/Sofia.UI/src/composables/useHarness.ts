@@ -2,6 +2,7 @@ import { computed, reactive, ref, watch, watchEffect } from 'vue';
 
 import { useSound } from '@/composables/useSound';
 import { useSettings } from '@/composables/useSettings';
+import { openShow } from '@/composables/useShowViewer';
 import { api, getIdeState, onServerEvent, openInEditor, serverUrl, uploadAttachment } from '@/services/sofia';
 import
   {
@@ -27,6 +28,7 @@ import
     type ReasoningModeId,
     type SessionDto,
     type SessionStatus,
+    type ShowItem,
     type SofiaEvent,
     type Workspace,
     type WorkspaceDto,
@@ -269,7 +271,11 @@ function mapMessage ( m: MessageDto ): Message
     contextNotes: m.contextNotes?.length ? [ ...m.contextNotes ] : undefined,
     editorContext: m.editorContext?.map( ( e ) => ( { ...e } ) ),
     attachments: m.attachments?.map( mapAttachment ),
-    toolCalls: m.toolCalls?.map( ( t ) => ( { ...t, images: t.images?.map( mapAttachment ) } ) ),
+    toolCalls: m.toolCalls?.map( ( t ) => ( {
+      ...t,
+      images: t.images?.map( mapAttachment ),
+      shown: t.shown?.map( ( s ) => ( { ...s } ) ),
+    } ) ),
     permission: m.permission
       ? {
         ...m.permission,
@@ -1102,8 +1108,20 @@ function handleEvent ( event: SofiaEvent ): void
         toolActivity.tick += 1;
         toolActivity.workspaceId = conv.workspaceId;
       }
+      // A show_user call that just completed in the open chat opens its popup automatically.
+      // Only live message.updated events count, so loading history or resyncing never pops it up.
+      let autoShow: ShowItem[] | null = null;
+      if ( event.type === 'message.updated' && conv.id === state.activeConversationId )
+      {
+        for ( const tc of mapped.toolCalls ?? [] )
+        {
+          if ( tc.name === 'show_user' && tc.status === 'success' && tc.shown?.length && before.get( tc.id ) !== 'success' )
+            autoShow = tc.shown;
+        }
+      }
       if ( existing ) replaceInto( existing, mapped );
       else conv.messages.push( mapped );
+      if ( autoShow ) openShow( autoShow, 0 );
       break;
     }
     case 'message.delta': {

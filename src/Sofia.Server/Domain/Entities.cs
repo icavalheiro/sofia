@@ -174,6 +174,33 @@ public sealed class Attachment
     [JsonIgnore] public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
+/// <summary>
+/// Something presented to the user by the show_user tool: an image, video, audio clip, HTML page or URL, shown in
+/// the chat's Lightroom-style popup and kept as a reopen button on the message.
+/// </summary>
+public sealed class ShowItem
+{
+    public string Id { get; set; } = "";
+    /// <summary>'image' | 'video' | 'audio' | 'html' | 'url'.</summary>
+    public string Kind { get; set; } = "image";
+    public string Title { get; set; } = "";
+    public string? Caption { get; set; }
+    /// <summary>Human-readable source name (file name or host).</summary>
+    public string Name { get; set; } = "";
+    public string Mime { get; set; } = "";
+    public string Size { get; set; } = "";
+    public long Bytes { get; set; }
+    /// <summary>UI-facing source: /api/show/{id}/content, /api/show/{id}/asset/{path}, or the external URL.</summary>
+    public string Url { get; set; } = "";
+    /// <summary>Local file served by /api/show/{id}/content or /api/show/{id}/asset/{path}.</summary>
+    [JsonIgnore] public string? SourcePath { get; set; }
+    /// <summary>Folder that confines relative HTML assets served by /api/show/{id}/asset/{path}.</summary>
+    [JsonIgnore] public string? RootDir { get; set; }
+    /// <summary>The http(s) URL for kind 'url'.</summary>
+    [JsonIgnore] public string? ExternalUrl { get; set; }
+    [JsonIgnore] public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class ToolCall
 {
     public string Id { get; set; } = "";
@@ -192,6 +219,8 @@ public sealed class ToolCall
     public bool ChildBackground { get; set; }
     /// <summary>Media the tool produced (browser screenshots, images, audio or video read from disk); also sent to models that accept it.</summary>
     public List<Attachment>? Images { get; set; }
+    /// <summary>Items this tool presented in the user's popup (show_user).</summary>
+    public List<ShowItem>? Shown { get; set; }
 
     /// <summary>Raw JSON arguments exactly as the model produced them.</summary>
     [JsonIgnore] public string Arguments { get; set; } = "";

@@ -17,7 +17,8 @@ namespace Sofia.Server.Agent;
 public sealed class ToolRegistry(
     SofiaDb db, SofiaOptions options, McpManager mcp, SkillService skills, CommandService commands, AgentCatalog agents,
     IHttpClientFactory httpFactory, IServer server, BrowserService browser, IWindowCapture windows, KnowledgeService knowledge, ProcessManager processes, IEventBus bus, ISessionSearch search,
-    IdeStateStore ide, Godot.GodotEngine godot, Godot.GodotBridge godotBridge, Godot.GodotBridgeInstaller godotInstaller)
+    IdeStateStore ide, Godot.GodotEngine godot, Godot.GodotBridge godotBridge, Godot.GodotBridgeInstaller godotInstaller,
+    ShowStore showStore)
 {
     private readonly ISessionSearch _search = search;
     private readonly IEventBus _bus = bus;
@@ -54,6 +55,7 @@ public sealed class ToolRegistry(
                 "godot" => new GodotTool(godot),
                 "godot_editor" => new GodotEditorTool(godot, godotBridge, godotInstaller),
                 "question" => new QuestionTool(),
+                "show_user" => new ShowUserTool(showStore),
                 "task" => TaskFor(agents.Delegable(dir)),
                 "task:explore" => TaskFor(agents.Delegable(dir, readOnlyOnly: true)),
                 "skill" => new SkillTool(skills),

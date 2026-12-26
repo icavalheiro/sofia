@@ -28,9 +28,9 @@ public static class Agents
     public static readonly AgentDefinition[] All =
     [
         new("build", "Build", "Default agent: reads, edits, runs commands and delegates to subagents.", "primary",
-            ["read", "write", "edit", "apply_patch", ShellToolToken, "grep", "find", "ls", "web_fetch", "web_search", "browser", "screen", "processes", "godot", "godot_editor", "question", "task", "skill", "notes", "memory", "tasks", "sofia_info", "current_time", "wait", "session_search", "session_read", "lsp", "lsp_rename", "ide_state", "ide_open"], true, null),
+            ["read", "write", "edit", "apply_patch", ShellToolToken, "grep", "find", "ls", "web_fetch", "web_search", "browser", "screen", "processes", "godot", "godot_editor", "question", "show_user", "task", "skill", "notes", "memory", "tasks", "sofia_info", "current_time", "wait", "session_search", "session_read", "lsp", "lsp_rename", "ide_state", "ide_open"], true, null),
         new("plan", "Plan", "Research-only: explores with read-only tools and proposes a plan without changing files.", "primary",
-            ["read", "grep", "find", "ls", "web_fetch", "web_search", "question", "task:explore", "skill", "notes", "memory", "tasks", "sofia_info", "current_time", "wait", "session_search", "session_read", "ide_state"], true,
+            ["read", "grep", "find", "ls", "web_fetch", "web_search", "question", "show_user", "task:explore", "skill", "notes", "memory", "tasks", "sofia_info", "current_time", "wait", "session_search", "session_read", "ide_state"], true,
             "You are in PLAN mode. Investigate with read-only tools, then present a concrete, step-by-step plan. Do not modify files or run commands that change state."),
         new("general", "General", "Subagent for multi-step tasks that may edit files and run commands.", "subagent",
             ["read", "write", "edit", "apply_patch", ShellToolToken, "grep", "find", "ls", "web_fetch", "web_search", "browser", "screen", "processes", "godot", "godot_editor", "skill", "notes", "memory", "tasks", "sofia_info", "current_time", "wait", "session_search", "session_read", "ide_state", "ide_open"], true,
@@ -124,6 +124,8 @@ public static class SystemPromptBuilder
             sb.AppendLine("- Delegate independent research to subagents with `task`; several task calls in one response run in parallel. Use `task {background:true}` for long work and the `agents` tool (list/send/wait/interrupt) to manage them — or `wait {agents:[<ids>]}` / `wait {agents:[]}` to block until those subagents finish and read their reports.");
         if (tools.Any(t => t.Name == "question"))
             sb.AppendLine("- Ask the user with the `question` tool only when a decision is genuinely ambiguous.");
+        if (tools.Any(t => t.Name == "show_user"))
+            sb.AppendLine("- Use `show_user` to present something visually to the user (images, videos, audio, HTML pages or URLs) in the chat's popup instead of only describing it in text; it opens automatically and leaves a reopen button in the history. It does not return the content to you, so keep the reply short after showing it.");
         if (tools.Any(t => t.Name == "notes"))
             sb.AppendLine("- Use `notes` to keep what must outlive the context window: scope `chat` for this conversation's progress and findings (check it after a compaction), scope `workspace` for durable project facts. Never store secrets.");
         if (tools.Any(t => t.Name == "memory"))

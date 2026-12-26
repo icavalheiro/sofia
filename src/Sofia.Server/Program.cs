@@ -66,6 +66,7 @@ builder.Services.AddHttpClient("fetch", c =>
 });
 
 builder.Services.AddSingleton<SofiaDb>();
+builder.Services.AddSingleton<Sofia.Server.Tools.ShowStore>();
 builder.Services.AddSingleton<IEventBus, EventBus>();
 builder.Services.AddSingleton<ModelCatalog>();
 builder.Services.AddSingleton<ProviderService>();
@@ -148,6 +149,7 @@ if (options.UiPath.Length > 0)
 app.MapSessionApi();
 app.MapSearchApi();
 app.MapPlatformApi();
+app.MapShowApi();
 app.MapBrowserApi();
 app.MapProcessApi();
 app.MapIdeApi();

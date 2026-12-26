@@ -8,6 +8,7 @@ import ChatComposer from '@/components/ChatComposer.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
 import ChatMessages from '@/components/ChatMessages.vue'
 import RightPanel from '@/components/RightPanel.vue'
+import ShowViewer from '@/components/ShowViewer.vue'
 import SofiaIcon from '@/components/SofiaIcon.vue'
 import TaskListPanel from '@/components/TaskListPanel.vue'
 import { useAppearance } from '@/composables/useAppearance'
@@ -211,6 +212,7 @@ onBeforeUnmount( () => {
         </div>
       </main>
       <RightPanel :open="showRightPanel" @close="showRightPanel = false" />
+      <ShowViewer />
     </div>
   </MantineProvider>
 </template>

@@ -75,6 +75,37 @@ export interface AttachmentDto
   url: string;
 }
 
+/** Something a tool presented to the user in the chat popup (show_user). */
+export type ShowItemKind = 'image' | 'video' | 'audio' | 'html' | 'url';
+
+export interface ShowItemDto
+{
+  id: string;
+  kind: ShowItemKind;
+  title: string;
+  caption?: string;
+  /** Human-readable source name (file name or host). */
+  name: string;
+  mime: string;
+  size: string;
+  bytes: number;
+  /** Server-relative /api/show/... URL, or an absolute http(s) URL for kind 'url'. */
+  url: string;
+}
+
+export interface ShowItem
+{
+  id: string;
+  kind: ShowItemKind;
+  title: string;
+  caption?: string;
+  name: string;
+  mime?: string;
+  size: string;
+  bytes?: number;
+  url: string;
+}
+
 export interface ToolCallDto
 {
   id: string;
@@ -92,6 +123,8 @@ export interface ToolCallDto
   childBackground?: boolean;
   /** Media the tool produced (screenshots, images, audio or video). */
   images?: AttachmentDto[];
+  /** Items the tool presented in the user's popup (show_user). */
+  shown?: ShowItemDto[];
 }
 
 export interface MessageDto
@@ -563,6 +596,8 @@ export interface ToolCall
   childBackground?: boolean;
   /** Media the tool produced (screenshots, images, audio or video). */
   images?: Attachment[];
+  /** Items the tool presented in the user's popup (show_user). */
+  shown?: ShowItem[];
 }
 
 export interface Message
