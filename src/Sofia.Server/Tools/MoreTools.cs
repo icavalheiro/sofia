@@ -50,6 +50,15 @@ public sealed partial class WebFetchTool(IHttpClientFactory httpFactory) : ITool
 
     public string Summarize(JsonObject args) => Args.Optional(args, "url") ?? "";
 
+    // Sites that refuse the harness UA (403/429/503 or a Cloudflare challenge) are asked once more as a plain Firefox.
+    private const string FirefoxVersion = "142.0";
+
+    private static readonly HttpStatusCode[] RefusalStatuses =
+    [
+        HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests, HttpStatusCode.UnavailableForLegalReasons,
+        HttpStatusCode.ServiceUnavailable,
+    ];
+
     public async Task<ToolResult> ExecuteAsync(ToolContext ctx, JsonObject args, CancellationToken ct)
     {
         var url = Args.Required(args, "url");
@@ -58,13 +67,43 @@ public sealed partial class WebFetchTool(IHttpClientFactory httpFactory) : ITool
         var http = httpFactory.CreateClient("fetch");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await http.GetAsync(uri, cts.Token);
-        var body = await response.Content.ReadAsStringAsync(cts.Token);
-        var type = response.Content.Headers.ContentType?.MediaType ?? "";
-        var text = type.Contains("html") || body.TrimStart().StartsWith('<') ? HtmlToText(body) : body;
-        var header = $"{(int)response.StatusCode} {response.ReasonPhrase} · {type}\n\n";
+        var retried = false;
+        var page = await GetAsync(http, uri, cts.Token);
+        if (page.Refused)
+        {
+            retried = true;
+            http.DefaultRequestHeaders.UserAgent.Clear();
+            http.DefaultRequestHeaders.UserAgent.ParseAdd(FirefoxUserAgent());
+            cts.CancelAfter(TimeSpan.FromSeconds(30));
+            page = await GetAsync(http, uri, cts.Token);
+        }
+        var text = page.MediaType.Contains("html") || page.Body.TrimStart().StartsWith('<') ? HtmlToText(page.Body) : page.Body;
+        var header = $"{(int)page.Status} {page.Reason} · {page.MediaType}\n\n";
         var output = header + Text.Truncate(text, ctx.Config.MaxToolOutput);
-        return response.IsSuccessStatusCode ? ToolResult.Ok(output) : ToolResult.Fail(output);
+        if (retried) output += "\n\n[Retried once with a Firefox user agent.]";
+        return page.Ok ? ToolResult.Ok(output) : ToolResult.Fail(output);
+    }
+
+    private readonly record struct FetchPage(HttpStatusCode Status, string? Reason, string MediaType, string Body, bool Ok, bool Refused);
+
+    private static async Task<FetchPage> GetAsync(HttpClient http, Uri uri, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(uri, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        var type = response.Content.Headers.ContentType?.MediaType ?? "";
+        // Cloudflare marks an interception with cf-mitigated even when the status is 200.
+        var challenged = response.Headers.TryGetValues("cf-mitigated", out var values) &&
+                         values.Any(v => v.Contains("challenge", StringComparison.OrdinalIgnoreCase));
+        var refused = RefusalStatuses.Contains(response.StatusCode) || challenged;
+        return new(response.StatusCode, response.ReasonPhrase, type, body, response.IsSuccessStatusCode && !challenged, refused);
+    }
+
+    private static string FirefoxUserAgent()
+    {
+        var plat = OperatingSystem.IsWindows() ? "Windows NT 10.0; Win64; x64"
+            : OperatingSystem.IsMacOS() ? "Macintosh; Intel Mac OS X 10.15"
+            : "X11; Linux x86_64";
+        return $"Mozilla/5.0 ({plat}; rv:{FirefoxVersion}) Gecko/20100101 Firefox/{FirefoxVersion}";
     }
 
     internal static string HtmlToText(string html)

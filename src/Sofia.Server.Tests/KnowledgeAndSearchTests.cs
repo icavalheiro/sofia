@@ -366,3 +366,100 @@ public class NotesToolTests
         Assert.Empty(service.Notes(KnowledgeScope.Chat, "ws", "a"));
     }
 }
+
+public class WebFetchTests
+{
+    private sealed class UaHandler(Func<string, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<string> UserAgents { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var ua = request.Headers.UserAgent.ToString();
+            UserAgents.Add(ua);
+            return Task.FromResult(respond(ua));
+        }
+    }
+
+    private sealed class FetchFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        // Same default as the named client in Program.cs, so the first attempt carries the harness UA.
+        public HttpClient CreateClient(string name)
+        {
+            var client = new HttpClient(handler, disposeHandler: false);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; SofiaHarness/0.2)");
+            return client;
+        }
+    }
+
+    private static ToolContext Context() => new()
+    {
+        Session = new Session { Id = "s", WorkspaceId = "ws", Agent = "build" }, Workspace = new Workspace { Id = "ws", Kind = "chat" },
+        Cwd = "", Message = null!, Call = null!, Config = new ServerConfig(), Changes = null!, Host = null!,
+    };
+
+    private static HttpResponseMessage Page(HttpStatusCode status, string body) =>
+        new(status) { Content = new StringContent(body, Encoding.UTF8, "text/html") };
+
+    private static Task<ToolResult> Fetch(UaHandler handler) =>
+        new WebFetchTool(new FetchFactory(handler)).ExecuteAsync(Context(), Args.Parse("""{"url":"https://example.test/page"}"""), CancellationToken.None);
+
+    [Fact]
+    public async Task ReadsThePageWithTheDefaultUserAgent()
+    {
+        var handler = new UaHandler(_ => Page(HttpStatusCode.OK, "<p>Hello</p>"));
+        var result = await Fetch(handler);
+        Assert.False(result.IsError);
+        Assert.Contains("Hello", result.Output);
+        Assert.Contains("SofiaHarness", Assert.Single(handler.UserAgents));
+        Assert.DoesNotContain("Retried", result.Output);
+    }
+
+    [Fact]
+    public async Task RetriesOnceWithAFirefoxUserAgentWhenRefused()
+    {
+        var handler = new UaHandler(ua => ua.Contains("Firefox/") ? Page(HttpStatusCode.OK, "<p>Recovered</p>") : Page(HttpStatusCode.Forbidden, "blocked"));
+        var result = await Fetch(handler);
+        Assert.False(result.IsError);
+        Assert.Contains("Recovered", result.Output);
+        Assert.Equal(2, handler.UserAgents.Count);
+        Assert.Contains("SofiaHarness", handler.UserAgents[0]);
+        Assert.Contains("Firefox/", handler.UserAgents[1]);
+        Assert.Contains("Retried once", result.Output);
+    }
+
+    [Fact]
+    public async Task FailsWhenTheFirefoxRetryIsRefusedToo()
+    {
+        var handler = new UaHandler(_ => Page(HttpStatusCode.Forbidden, "blocked"));
+        var result = await Fetch(handler);
+        Assert.True(result.IsError);
+        Assert.Contains("403", result.Output);
+        Assert.Equal(2, handler.UserAgents.Count);
+        Assert.Contains("Firefox/", handler.UserAgents[1]);
+    }
+
+    [Fact]
+    public async Task DoesNotRetryOnNotFound()
+    {
+        var handler = new UaHandler(_ => Page(HttpStatusCode.NotFound, "missing"));
+        var result = await Fetch(handler);
+        Assert.True(result.IsError);
+        Assert.Single(handler.UserAgents);
+    }
+
+    [Fact]
+    public async Task TreatsACloudflareChallengeAsARefusalEvenOn200()
+    {
+        var handler = new UaHandler(ua =>
+        {
+            var response = Page(HttpStatusCode.OK, ua.Contains("Firefox/") ? "<p>Real</p>" : "Just a moment...");
+            if (ua.Contains("SofiaHarness")) response.Headers.Add("cf-mitigated", "challenge");
+            return response;
+        });
+        var result = await Fetch(handler);
+        Assert.False(result.IsError);
+        Assert.Contains("Real", result.Output);
+        Assert.Equal(2, handler.UserAgents.Count);
+    }
+}
