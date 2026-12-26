@@ -181,7 +181,7 @@ public sealed class Attachment
 public sealed class ShowItem
 {
     public string Id { get; set; } = "";
-    /// <summary>'image' | 'video' | 'audio' | 'html' | 'url'.</summary>
+    /// <summary>'image' | 'video' | 'audio' | 'html' | 'text' | 'markdown' | 'url'.</summary>
     public string Kind { get; set; } = "image";
     public string Title { get; set; } = "";
     public string? Caption { get; set; }

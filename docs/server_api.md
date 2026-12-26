@@ -148,7 +148,7 @@ interface ToolCallDto {
 
 interface ShowItemDto {
   id: string             // 'show_…'; used in the content/asset URLs
-  kind: 'image' | 'video' | 'audio' | 'html' | 'url'
+  kind: 'image' | 'video' | 'audio' | 'html' | 'text' | 'markdown' | 'url'
   title: string
   caption?: string
   name: string           // file name or host
@@ -778,21 +778,26 @@ interface FileDiffDto {
 ## Presentations (`show_user`)
 
 The `show_user` tool (`ToolKind.Interactive`, no approval card; available to the
-builtin `build` and `plan` agents) presents images, videos, audio, HTML pages
-and web pages to the user in a Lightroom-style popup inside the chat window.
-A successful call stores its items on `ToolCallDto.shown` (persisted with the
-message, so the reopen buttons work after a reload or restart), and the web UI
-opens the popup automatically for a live call in the active conversation. The
-tool returns only a short confirmation to the model — never the content.
+builtin `build` and `plan` agents) presents images, videos, audio, HTML pages,
+text/Markdown documents and web pages to the user in a Lightroom-style popup
+inside the chat window. A successful call stores its items on
+`ToolCallDto.shown` (persisted with the message, so the reopen buttons work
+after a reload or restart), and the web UI opens the popup automatically for a
+live call in the active conversation. The tool returns only a short
+confirmation to the model — never the content.
 
 Arguments (give one of `path`/`url`/`html`, or up to 12 items in `items`):
-`path` (local image, video, audio or HTML; relative to the working directory or
-absolute), `url` (absolute http(s) URL), `html` (inline HTML document), and
-optional `title` / `caption` per item.
+`path` (local image, video, audio, HTML, `.txt` text or `.md`/`.markdown`
+document; relative to the working directory or absolute), `url` (absolute
+http(s) URL), `html` (inline HTML document), and optional `title` / `caption`
+per item. `.txt` items (`kind: 'text'`) and Markdown items (`kind: 'markdown'`)
+are fetched as UTF-8 text and shown in a scrollable reading pane; Markdown has
+a Rendered / Source toggle in the popup (rendered by default with GFM, escaped
+raw HTML, filtered links and KaTeX math).
 
 | Method | Path | Response |
 | --- | --- | --- |
-| `GET` | `/api/show/{id}/content` | Local image/video/audio file (range-enabled; `?download=1` sets an attachment disposition) |
+| `GET` | `/api/show/{id}/content` | Local image/video/audio/HTML/text/Markdown file (range-enabled; `?download=1` sets an attachment disposition) |
 | `GET` | `/api/show/{id}/asset/{path}` | HTML entry page or a relative asset, confined to the page's root folder (the workspace root when the page is inside it, else the page's own folder; traversal is rejected with 404) |
 
 Notes:

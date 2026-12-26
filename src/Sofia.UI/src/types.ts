@@ -76,7 +76,7 @@ export interface AttachmentDto
 }
 
 /** Something a tool presented to the user in the chat popup (show_user). */
-export type ShowItemKind = 'image' | 'video' | 'audio' | 'html' | 'url';
+export type ShowItemKind = 'image' | 'video' | 'audio' | 'html' | 'text' | 'markdown' | 'url';
 
 export interface ShowItemDto
 {

@@ -70,6 +70,8 @@ public sealed class ShowUserToolTests : IDisposable
             Assert.True(props.ContainsKey(name), $"missing schema property {name}");
         Assert.Contains("popup", _tool.Description, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("filmstrip", _tool.Description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(".txt", _tool.Description, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Markdown", _tool.Description, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("show_user", Agents.Get("build").Tools);
         Assert.Contains("show_user", Agents.Get("plan").Tools);
     }
@@ -139,6 +141,40 @@ public sealed class ShowUserToolTests : IDisposable
     }
 
     [Fact]
+    public async Task ShowsTextAndMarkdownFilesWithTheRightKinds()
+    {
+        WriteText("notes.txt", "Plain text line 1\nPlain text line 2");
+        WriteText("guide.md", "# Guide\n\n- item one\n- item two");
+        WriteText("alias.markdown", "# Alias");
+        var call = new ToolCall { Id = "call_docs", Name = "show_user" };
+        var result = await _tool.ExecuteAsync(Context(call), Args.Parse("""
+            {"items":[
+              {"path":"notes.txt","title":"Notes"},
+              {"path":"guide.md","title":"Guide"},
+              {"path":"alias.markdown","title":"Alias"}
+            ]}
+            """), CancellationToken.None);
+
+        Assert.False(result.IsError, result.Output);
+        Assert.Equal(3, call.Shown!.Count);
+        var notes = call.Shown[0];
+        Assert.Equal("text", notes.Kind);
+        Assert.Equal("text/plain; charset=utf-8", notes.Mime);
+        Assert.Equal($"/api/show/{notes.Id}/content", notes.Url);
+        Assert.Equal("Notes", notes.Title);
+
+        var guide = call.Shown[1];
+        Assert.Equal("markdown", guide.Kind);
+        Assert.Equal("text/markdown; charset=utf-8", guide.Mime);
+        Assert.Equal($"/api/show/{guide.Id}/content", guide.Url);
+        Assert.Equal("guide.md", guide.Name);
+
+        var alias = call.Shown[2];
+        Assert.Equal("markdown", alias.Kind);
+        Assert.Equal("text/markdown; charset=utf-8", alias.Mime);
+    }
+
+    [Fact]
     public async Task UrlItemsValidateHttpAndUseAReadableDefaultTitle()
     {
         var call = new ToolCall { Id = "call_url", Name = "show_user" };
@@ -162,18 +198,18 @@ public sealed class ShowUserToolTests : IDisposable
     [Fact]
     public async Task RejectsMissingUnsupportedAndAmbiguousSources()
     {
-        WriteText("notes.txt", "hello");
+        WriteText("data.bin", "hello");
         var missingCall = new ToolCall { Id = "c1", Name = "show_user" };
         var missing = await _tool.ExecuteAsync(Context(missingCall), Args.Parse("""{"path":"nope.png"}"""), CancellationToken.None);
         Assert.True(missing.IsError);
         Assert.Contains("File not found", missing.Output);
         Assert.Null(missingCall.Shown);
 
-        var unsupported = await _tool.ExecuteAsync(Context(), Args.Parse("""{"path":"notes.txt"}"""), CancellationToken.None);
+        var unsupported = await _tool.ExecuteAsync(Context(), Args.Parse("""{"path":"data.bin"}"""), CancellationToken.None);
         Assert.True(unsupported.IsError);
         Assert.Contains("Unsupported file type", unsupported.Output);
 
-        var ambiguous = await _tool.ExecuteAsync(Context(), Args.Parse("""{"path":"notes.txt","url":"https://example.com"}"""), CancellationToken.None);
+        var ambiguous = await _tool.ExecuteAsync(Context(), Args.Parse("""{"path":"data.bin","url":"https://example.com"}"""), CancellationToken.None);
         Assert.True(ambiguous.IsError);
         Assert.Contains("only one", ambiguous.Output);
 
@@ -245,6 +281,13 @@ internal sealed class ShowLlmHandler : HttpMessageHandler
         var body = await request.Content!.ReadAsStringAsync(ct);
         Bodies.Enqueue(body);
         if (body.Contains("\"role\":\"tool\"", StringComparison.Ordinal)) return Sse(Text("Done"));
+        if (body.Contains("SHOW_DOCS", StringComparison.Ordinal))
+            return Sse(ToolCall("call_show_docs", """
+                {"items":[
+                  {"path":"notes.txt","title":"Notes"},
+                  {"path":"guide.md","title":"Guide"}
+                ]}
+                """));
         return Sse(ToolCall("call_show", """
             {"items":[
               {"path":"chart.png","title":"Quarterly chart","caption":"Q4 revenue"},
@@ -309,6 +352,8 @@ public sealed class ShowToolEndToEndTests : IDisposable
             "<!doctype html><link rel=\"stylesheet\" href=\"styles/site.css\"><h1>Demo</h1>");
         File.WriteAllText(Path.Combine(_project, "styles", "site.css"), "h1{color:#a9744f}");
         File.WriteAllBytes(Path.Combine(_project, "clip.mp4"), [0, 0, 0, 24, 102, 116, 121, 112, 1, 2, 3, 4]);
+        File.WriteAllText(Path.Combine(_project, "notes.txt"), "Plain text line 1\nPlain text line 2");
+        File.WriteAllText(Path.Combine(_project, "guide.md"), "# Guide\n\n- item one\n\n| A | B |\n| - | - |\n| 1 | 2 |");
         File.WriteAllText(Path.Combine(_home, "secret.txt"), "top secret");
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b
             .UseSetting("Sofia:DataDir", Path.Combine(_home, "data"))
@@ -413,6 +458,41 @@ public sealed class ShowToolEndToEndTests : IDisposable
             .SelectMany(m => m.GetProperty("toolCalls").EnumerateArray())
             .Single(t => t.GetProperty("name").GetString() == "show_user");
         Assert.Equal(3, reloadedCall.GetProperty("shown").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task AgentCallShowsTextAndMarkdownDocuments()
+    {
+        ShowLlmHandler.Bodies.Clear();
+        var http = _factory.CreateClient();
+        var provider = await Post(http, "/api/providers", new { name = "Show Docs", type = "openai", baseUrl = "http://show.llm/v1", apiKey = "test" });
+        var modelId = $"{provider.GetProperty("id").GetString()}/fake-model";
+        var workspace = await Post(http, "/api/workspaces", new { kind = "folder", path = _project });
+        var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "SHOW_DOCS show the notes", modelId, permissionMode = "ask" });
+
+        var session = await WaitFor(http, sessionId, s =>
+            s.GetProperty("status").GetString() == "idle" && DoneCount(s) >= 1);
+        var call = Messages(session)
+            .Where(m => m.TryGetProperty("toolCalls", out _))
+            .SelectMany(m => m.GetProperty("toolCalls").EnumerateArray())
+            .Single(t => t.GetProperty("name").GetString() == "show_user");
+        var shown = call.GetProperty("shown").EnumerateArray().ToList();
+        Assert.Equal(2, shown.Count);
+        Assert.Equal("text", shown[0].GetProperty("kind").GetString());
+        Assert.Equal("markdown", shown[1].GetProperty("kind").GetString());
+
+        using var txt = await http.GetAsync(shown[0].GetProperty("url").GetString());
+        Assert.Equal(HttpStatusCode.OK, txt.StatusCode);
+        Assert.Equal("text/plain", txt.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("Plain text line 1\nPlain text line 2", await txt.Content.ReadAsStringAsync());
+        Assert.False(txt.Headers.Contains("Content-Security-Policy"));
+
+        using var md = await http.GetAsync(shown[1].GetProperty("url").GetString());
+        Assert.Equal(HttpStatusCode.OK, md.StatusCode);
+        Assert.Equal("text/markdown", md.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("# Guide", await md.Content.ReadAsStringAsync());
+        Assert.False(md.Headers.Contains("Content-Security-Policy"));
     }
 
     private static int DoneCount(JsonElement session) => Messages(session).Count(m =>

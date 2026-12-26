@@ -133,6 +133,8 @@ function showKindIcon(kind: ShowItem['kind']): string {
     case 'video': return 'video'
     case 'audio': return 'music'
     case 'html': return 'code'
+    case 'text': return 'file'
+    case 'markdown': return 'book'
     default: return 'globe'
   }
 }

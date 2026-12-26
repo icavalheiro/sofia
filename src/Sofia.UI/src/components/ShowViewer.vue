@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import MarkdownText from '@/components/MarkdownText.vue'
 import SofiaIcon from '@/components/SofiaIcon.vue'
 import { useShowViewer } from '@/composables/useShowViewer'
 import { useI18n } from '@/i18n'
@@ -25,6 +26,12 @@ const dragging = ref(false)
 const mediaError = ref(false)
 const retryKey = ref(0)
 const frameKey = ref(0)
+const textContent = ref('')
+const textLoading = ref(false)
+const textError = ref(false)
+const markdownMode = ref<'rendered' | 'source'>('rendered')
+const textCache = new Map<string, string>()
+let textRequest = 0
 
 const item = computed<ShowItem | null>(() => viewer.items[viewer.index] ?? null)
 const count = computed(() => viewer.items.length)
@@ -32,6 +39,9 @@ const isImage = computed(() => item.value?.kind === 'image')
 const isVideo = computed(() => item.value?.kind === 'video')
 const isAudio = computed(() => item.value?.kind === 'audio')
 const isFrame = computed(() => item.value?.kind === 'html' || item.value?.kind === 'url')
+const isText = computed(() => item.value?.kind === 'text')
+const isMarkdown = computed(() => item.value?.kind === 'markdown')
+const isDocument = computed(() => isText.value || isMarkdown.value)
 const isExternal = computed(() => item.value?.kind === 'url')
 const zoomPercent = computed(() => Math.round(zoom.value * 100))
 
@@ -63,6 +73,8 @@ function kindIcon(kind: ShowItem['kind']): string {
     case 'video': return 'video'
     case 'audio': return 'music'
     case 'html': return 'code'
+    case 'text': return 'file'
+    case 'markdown': return 'book'
     default: return 'globe'
   }
 }
@@ -109,6 +121,49 @@ function reloadFrame(): void {
 function retryMedia(): void {
   mediaError.value = false
   retryKey.value += 1
+}
+
+async function loadText(force = false): Promise<void> {
+  const current = item.value
+  if (!current || !isDocument.value) {
+    textContent.value = ''
+    textLoading.value = false
+    textError.value = false
+    return
+  }
+  if (force) textCache.delete(current.id)
+  const cached = textCache.get(current.id)
+  if (cached !== undefined) {
+    textContent.value = cached
+    textLoading.value = false
+    textError.value = false
+    return
+  }
+  const request = ++textRequest
+  textLoading.value = true
+  textError.value = false
+  textContent.value = ''
+  try {
+    const response = await fetch(serverUrl(current.url))
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const body = await response.text()
+    if (request !== textRequest) return
+    textCache.set(current.id, body)
+    textContent.value = body
+  } catch {
+    if (request === textRequest) textError.value = true
+  } finally {
+    if (request === textRequest) textLoading.value = false
+  }
+}
+
+function reloadDocument(): void {
+  void loadText(true)
+}
+
+function reloadCurrent(): void {
+  if (isFrame.value) reloadFrame()
+  else reloadDocument()
 }
 
 // --- pointer pan (only while zoomed in) ------------------------------------
@@ -191,6 +246,8 @@ watch(
       resetView()
       mediaError.value = false
       frameKey.value += 1
+      markdownMode.value = 'rendered'
+      void loadText()
       void nextTick(() => showRoot.value?.focus())
     } else {
       restoreOverflow()
@@ -204,6 +261,8 @@ watch(
     resetView()
     mediaError.value = false
     frameKey.value += 1
+    markdownMode.value = 'rendered'
+    void loadText()
   },
 )
 
@@ -247,13 +306,34 @@ onBeforeUnmount(() => {
               <button class="show-btn show-btn--zoom" type="button" :title="t('show.zoomReset')" :aria-label="t('show.zoomReset')" @click="resetView">{{ zoomPercent }}%</button>
               <button class="show-btn show-btn--text" type="button" :title="t('show.zoomIn')" :aria-label="t('show.zoomIn')" @click="zoomBy(1.25)">+</button>
             </template>
+            <div
+              v-if="isMarkdown && !textLoading && !textError"
+              class="show-toggle"
+              role="group"
+              :aria-label="t('show.viewMode')"
+            >
+              <button
+                class="show-toggle-btn"
+                :class="{ 'show-toggle-btn--active': markdownMode === 'rendered' }"
+                type="button"
+                :aria-pressed="markdownMode === 'rendered'"
+                @click="markdownMode = 'rendered'"
+              >{{ t('show.rendered') }}</button>
+              <button
+                class="show-toggle-btn"
+                :class="{ 'show-toggle-btn--active': markdownMode === 'source' }"
+                type="button"
+                :aria-pressed="markdownMode === 'source'"
+                @click="markdownMode = 'source'"
+              >{{ t('show.source') }}</button>
+            </div>
             <button
-              v-if="isFrame"
+              v-if="isFrame || isDocument"
               class="show-btn"
               type="button"
               :title="t('show.reload')"
               :aria-label="t('show.reload')"
-              @click="reloadFrame"
+              @click="reloadCurrent"
             >
               <SofiaIcon name="refresh" :size="'0.95rem'" />
             </button>
@@ -342,6 +422,25 @@ onBeforeUnmount(() => {
             <audio :src="mediaSrc" controls preload="metadata" @error="mediaError = true" />
           </div>
 
+          <div v-else-if="isDocument" class="show-document">
+            <div v-if="textLoading" class="show-loading" role="status">
+              <SofiaIcon name="loader" :size="'1.5rem'" />
+              <span>{{ t('show.loading') }}</span>
+            </div>
+            <div v-else-if="textError" class="show-error" role="alert">
+              <SofiaIcon name="alert" :size="'1.3rem'" />
+              <p>{{ t('show.textError') }}</p>
+              <div class="show-error-actions">
+                <button class="show-pill" type="button" @click="reloadDocument">{{ t('show.retry') }}</button>
+                <a class="show-pill" :href="openHref" target="_blank" rel="noopener noreferrer">{{ t('show.openTab') }}</a>
+              </div>
+            </div>
+            <article v-else-if="isMarkdown && markdownMode === 'rendered'" class="show-doc show-doc--rendered">
+              <MarkdownText class="show-markdown" :source="textContent" />
+            </article>
+            <pre v-else class="show-doc show-doc--source sofia-mono">{{ textContent }}</pre>
+          </div>
+
           <iframe
             v-else-if="isFrame"
             :key="`${item.id}-${frameKey}`"
@@ -422,6 +521,13 @@ onBeforeUnmount(() => {
     #080808;
   color: #f2f0ed;
   outline: none;
+  /* Scoped light-on-dark tokens for MarkdownText inside the rendered document pane. */
+  --sofia-accent: #d8a97f;
+  --sofia-border: rgba(255, 255, 255, 0.16);
+  --sofia-border-strong: rgba(255, 255, 255, 0.28);
+  --sofia-surface-2: rgba(255, 255, 255, 0.08);
+  --sofia-bg: rgba(0, 0, 0, 0.35);
+  --sofia-text-muted: rgba(255, 255, 255, 0.68);
 }
 
 .show-top {
@@ -524,6 +630,36 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.14);
 }
 
+.show-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.show-toggle-btn {
+  padding: 0.3rem 0.65rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 0.72rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.show-toggle-btn:hover {
+  color: #fff;
+}
+
+.show-toggle-btn--active {
+  background: rgba(216, 169, 127, 0.92);
+  color: #1a120b;
+}
+
 .show-stage {
   position: relative;
   flex: 1;
@@ -611,6 +747,75 @@ onBeforeUnmount(() => {
 
 .show-audio audio {
   width: min(28rem, 70vw);
+}
+
+.show-document {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.show-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: auto;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.85rem;
+}
+
+.show-doc {
+  box-sizing: border-box;
+  width: min(64rem, 100%);
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  background: rgba(24, 24, 27, 0.78);
+  box-shadow: 0 24px 90px rgba(0, 0, 0, 0.55);
+  color: #f0ede8;
+  overscroll-behavior: contain;
+}
+
+.show-doc--source {
+  padding: 1.35rem clamp(1rem, 3vw, 2rem);
+  font-size: 0.82rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.show-doc--rendered {
+  padding: clamp(1.25rem, 3.5vw, 2.75rem) clamp(1.25rem, 4vw, 3.25rem);
+  font-size: 0.95rem;
+  line-height: 1.7;
+}
+
+.show-markdown {
+  color: inherit;
+}
+
+.show-markdown :deep(a) {
+  color: #e0b185;
+}
+
+.show-markdown :deep(h1),
+.show-markdown :deep(h2),
+.show-markdown :deep(h3),
+.show-markdown :deep(h4),
+.show-markdown :deep(h5),
+.show-markdown :deep(h6) {
+  color: #fff7ee;
+}
+
+.show-markdown :deep(code) {
+  color: #f5e6d6;
 }
 
 .show-frame {
@@ -819,6 +1024,11 @@ onBeforeUnmount(() => {
   .show-btn--text,
   .show-btn--zoom {
     display: none;
+  }
+
+  .show-toggle-btn {
+    padding: 0.28rem 0.5rem;
+    font-size: 0.68rem;
   }
 }
 </style>

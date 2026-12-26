@@ -84,26 +84,30 @@ public sealed class ShowUserTool(ShowStore store) : ITool
         [".opus"] = ("audio", "audio/ogg"),
         [".html"] = ("html", "text/html; charset=utf-8"),
         [".htm"] = ("html", "text/html; charset=utf-8"),
+        [".txt"] = ("text", "text/plain; charset=utf-8"),
+        [".md"] = ("markdown", "text/markdown; charset=utf-8"),
+        [".markdown"] = ("markdown", "text/markdown; charset=utf-8"),
     };
 
     public string Name => "show_user";
     public string Description =>
-        "Show the user an image, video, audio clip, HTML page or web page in a Lightroom-style popup inside their chat " +
-        "window. The popup opens immediately and leaves a button in the chat history that reopens it after the user " +
-        "closes it. Use it to present files you created or found (PNG/JPG/GIF/WebP/SVG/BMP/AVIF images, MP4/WebM/OGV/MOV/" +
-        "MKV/AVI videos, MP3/WAV/OGG/FLAC/M4A/AAC audio, local .html pages), inline `html`, or an http(s) `url`. Provide " +
-        "a single `path`, `url` or `html`, or an `items` array (up to 12) for a gallery with a filmstrip. The tool does " +
-        "not return the content to you, so keep your reply short after presenting it.";
+        "Show the user an image, video, audio clip, HTML page, text/Markdown document or web page in a Lightroom-style " +
+        "popup inside their chat window. The popup opens immediately and leaves a button in the chat history that " +
+        "reopens it after the user closes it. Use it to present files you created or found (PNG/JPG/GIF/WebP/SVG/BMP/AVIF " +
+        "images, MP4/WebM/OGV/MOV/MKV/AVI videos, MP3/WAV/OGG/FLAC/M4A/AAC audio, local .html pages, .txt plain-text files " +
+        "and .md/.markdown documents with a rendered/source toggle), inline `html`, or an http(s) `url`. Provide a single " +
+        "`path`, `url` or `html`, or an `items` array (up to 12) for a gallery with a filmstrip. The tool does not return " +
+        "the content to you, so keep your reply short after presenting it.";
     public ToolKind Kind => ToolKind.Interactive;
 
     public JsonObject Parameters => Schema.Object(
-        ("path", Schema.String("Local file to show: image, video, audio or HTML. Relative paths resolve against the working directory; absolute paths and ~ are accepted."), false),
+        ("path", Schema.String("Local file to show: image, video, audio, HTML, text (.txt) or Markdown (.md/.markdown). Relative paths resolve against the working directory; absolute paths and ~ are accepted."), false),
         ("url", Schema.String("Absolute http(s) URL to show in the popup."), false),
         ("html", Schema.String("Inline HTML document to show in a sandboxed frame (standalone page)."), false),
         ("title", Schema.String("Optional popup title; defaults to the file name or host."), false),
         ("caption", Schema.String("Optional short caption shown under the title."), false),
         ("items", Schema.Array("Several things to show in one gallery; each item accepts path, url, html, title and caption.", Schema.Object(
-            ("path", Schema.String("Local file (image, video, audio or HTML)."), false),
+            ("path", Schema.String("Local file (image, video, audio, HTML, .txt or .md)."), false),
             ("url", Schema.String("Absolute http(s) URL."), false),
             ("html", Schema.String("Inline HTML document."), false),
             ("title", Schema.String("Optional title."), false),
