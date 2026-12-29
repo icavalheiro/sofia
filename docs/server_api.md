@@ -295,13 +295,14 @@ steering user message after the step's tool results).
 | `POST` | `/api/sessions/import` | `{ workspaceId?, info, messages }` | `SessionDto` |
 | `GET` | `/api/stats` | – | `{ sessions, prompts, steps, tokens: { input, output }, cost, activeDays, streak }` |
 
-A new conversation is named by its own model from the first user prompt: the server sends one tiny one-shot request
-(a constant naming instruction as the system message, the prompt as the user message, no tools, reasoning off) in the
-background — never blocking the run — and publishes
-`session.updated` with the new `title`. Until that answer lands the session keeps the default title ("New
-conversation"); if the call fails or returns nothing, the first line of the prompt (≤ 60 characters) is used instead.
-A conversation renamed in the meantime is never overwritten, and it is named only once. Subagent conversations
-(`parentId` set) keep the first-line title.
+A new conversation is named by its own model from its first user prompt, **before the reply starts working on it**: the
+run persists the user message, then sends one tiny one-shot request (a constant naming instruction as the system
+message, the prompt as the user message, no tools, reasoning off) and waits for the answer before its own first model
+request — so a single-slot runtime (a local model) serves the title first instead of after the whole reply. The answer
+is published as `session.updated` with the new `title`; until it lands the session keeps the default title ("New
+conversation"). The wait is bounded (60 s): if the call fails, times out or returns nothing, the first line of the
+prompt (≤ 60 characters) names the conversation and the run goes ahead. A conversation renamed in the meantime is never
+overwritten, and it is named only once. Subagent conversations (`parentId` set) keep the first-line title.
 
 ```ts
 interface PromptRequest {

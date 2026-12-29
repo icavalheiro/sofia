@@ -49,6 +49,7 @@ public sealed class RunServices(
     LspManager lsp,
     ImageAnalysisService imageAnalysis,
     IdeStateStore ide,
+    ChatTitleService titles,
     ILogger<SessionRun> log)
 {
     public ModelGate Gate => gate;
@@ -65,6 +66,7 @@ public sealed class RunServices(
     public LspManager Lsp => lsp;
     public ImageAnalysisService ImageAnalysis => imageAnalysis;
     public IdeStateStore Ide => ide;
+    public ChatTitleService Titles => titles;
     public ILogger<SessionRun> Log => log;
 }
 
@@ -252,6 +254,9 @@ public sealed class SessionRun : IToolHost
                         AddUserMessage(next, contextNotes: notes);
                         // Only after the message is persisted: a crash replays the change once more instead of losing it.
                         CommitFacts();
+                        // A fresh conversation is named before the model starts working on the prompt, so a single-slot
+                        // runtime serves the title first instead of having to name the chat after the whole reply.
+                        await NameConversationAsync(next, ct);
                         await RunTurnAsync(ct);
                     }
                 }
@@ -480,6 +485,18 @@ public sealed class SessionRun : IToolHost
     /// <summary>The turn's loop detector, created from the current settings on first use.</summary>
     private LoopGuard Guard(ServerConfig config) =>
         _guard ??= new LoopGuard(config.LoopToolRepeats, config.LoopReasoningRepeats, config.LoopGuard);
+
+    /// <summary>
+    /// Names a fresh conversation with its model before the reply starts (cancelled by an abort; bounded by the naming
+    /// service's wait, which falls back to the prompt's first line). Subagent children and already-named conversations
+    /// are left alone.
+    /// </summary>
+    private async Task NameConversationAsync(PendingPrompt prompt, CancellationToken ct)
+    {
+        if (Session.ParentId is not null || Session.Title != Session.Defaults.Title) return;
+        if (string.IsNullOrWhiteSpace(prompt.Text)) return;
+        await _s.Titles.NameAsync(Session, prompt.Text, ct);
+    }
 
     private async Task RunTurnAsync(CancellationToken ct)
     {

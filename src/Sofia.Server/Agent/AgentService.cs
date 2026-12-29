@@ -549,9 +549,9 @@ public sealed class TitleHandler(AgentService agents, SessionStore store, ChatTi
             store.SaveSession(session);
             return Task.CompletedTask;
         }
-        // A conversation is named by the model from its first prompt, in the background: the title stays the default
-        // until that answer lands, and the first line of the prompt is the fallback when it cannot.
-        titles.Name(session, text);
+        // The conversation's run names it before starting work (see SessionRun.NameConversationAsync); this is the
+        // background path for a first message that never went through a run. The shared call keeps it to one request.
+        _ = titles.NameAsync(session, text, ct);
         return Task.CompletedTask;
     }
 }

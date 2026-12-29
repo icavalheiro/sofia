@@ -58,6 +58,8 @@ internal sealed class ChatTitleHandler : HttpMessageHandler
         var url = request.RequestUri!.ToString();
         if (url.EndsWith("/models", StringComparison.Ordinal))
             return Json("""{"data":[{"id":"titler","context_length":16384}]}""");
+        // Anything else (local runtime model probes such as `/props` or `/api/show`) is not a chat call.
+        if (!url.EndsWith("/chat/completions", StringComparison.Ordinal)) return new HttpResponseMessage(HttpStatusCode.NotFound);
 
         var body = await request.Content!.ReadAsStringAsync(ct);
         Bodies.Add(body);
@@ -122,6 +124,10 @@ public sealed class ChatTitleTests : IDisposable
                 services.AddHttpClient("llm").ConfigurePrimaryHttpMessageHandler(() => new ChatTitleHandler());
                 services.AddHttpClient("probe").ConfigurePrimaryHttpMessageHandler(() => new ChatTitleHandler());
             }));
+        // The knowledge review that follows a finished run calls the same model: switch it off so the request log holds
+        // only the naming calls and the conversations' own requests (the handler's log is shared across tests).
+        using var http = _factory.CreateClient();
+        http.PatchAsJsonAsync("/api/config", new { knowledge = false }).GetAwaiter().GetResult().EnsureSuccessStatusCode();
     }
 
     [Fact]
@@ -136,12 +142,21 @@ public sealed class ChatTitleTests : IDisposable
         await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = prompt, modelId });
         await WaitUntilAsync(() => ChatTitleHandler.NamingCalls > 0);
 
-        // The chat keeps the default title while the model is naming it: no first-line placeholder.
+        // The reply waits behind the naming call: only the naming request has reached the model, the user message is
+        // already in the transcript and the chat keeps its default title (no first-line placeholder).
+        Assert.Equal(["naming"], ChatTitleHandler.Order.ToList());
         var session = await http.GetFromJsonAsync<JsonElement>($"/api/sessions/{sessionId}");
         Assert.Equal(Session.Defaults.Title, session.GetProperty("title").GetString());
+        Assert.Equal("working", session.GetProperty("status").GetString());
+        var transcript = session.GetProperty("messages").EnumerateArray().ToList();
+        Assert.Single(transcript);
+        Assert.Equal("user", transcript[0].GetProperty("role").GetString());
 
         gate.SetResult();
-        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model");
+        // The title lands first, then the run continues and answers (the test waits for the end so nothing of this
+        // run leaks into the next test's request log).
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model"
+            && s.GetProperty("status").GetString() == "idle");
 
         // Exactly one naming call: the static rules in the system message, the user's prompt as the user message.
         var naming = ChatTitleHandler.Bodies.Where(b => b.Contains(ChatTitleHandler.Marker, StringComparison.Ordinal)).ToList();
@@ -173,7 +188,8 @@ public sealed class ChatTitleTests : IDisposable
         var prompt = "PREFIXSTART " + new string('x', ChatTitleService.MaxPromptChars * 2);
 
         await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = prompt, modelId });
-        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model");
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model"
+            && s.GetProperty("status").GetString() == "idle");
 
         var naming = ChatTitleHandler.Bodies.Single(b => b.Contains(ChatTitleHandler.Marker, StringComparison.Ordinal));
         using var doc = JsonDocument.Parse(naming);
@@ -202,31 +218,40 @@ public sealed class ChatTitleTests : IDisposable
     }
 
     /// <summary>
-    /// A local runtime is single client: the naming call must wait for the reply's own run to end instead of taking
-    /// the decoding slot (or forcing a context switch) while the user is still waiting for the answer.
+    /// A local runtime is single client: the naming call runs before the reply's first request, so the title is served
+    /// while the run waits for it instead of after the whole reply.
     /// </summary>
     [Fact]
-    public async Task SingleClientModelIsNamedAfterTheFirstRunEnds()
+    public async Task SingleClientModelIsNamedBeforeItsFirstRequest()
     {
         var http = _factory.CreateClient();
         var provider = await Post(http, "/api/providers", new { name = "LocalFake", type = "openai", baseUrl = "http://127.0.0.1:9/v1", apiKey = "test" });
         var modelId = $"{provider.GetProperty("id").GetString()}/titler";
         var workspace = await Post(http, "/api/workspaces", new { kind = "folder", path = _project });
         var sessionId = workspace.GetProperty("conversations")[0].GetProperty("id").GetString()!;
-        // The knowledge review that follows a finished run also calls the same model: switch it off so the request
-        // order holds only the reply and the naming call.
-        (await http.PatchAsJsonAsync("/api/config", new { knowledge = false })).EnsureSuccessStatusCode();
 
-        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "make the title wait for the reply", modelId });
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "make the title come first", modelId });
 
         await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model"
             && s.GetProperty("status").GetString() == "idle");
-        // The reply's request comes first and the naming call last: the title never stole the single decoding slot
-        // from the run.
-        var order = ChatTitleHandler.Order.ToList();
-        Assert.Equal("chat", order[0]);
-        Assert.Equal("naming", order.Last());
-        Assert.Single(order, o => o == "naming");
+        Assert.Equal(["naming", "chat"], ChatTitleHandler.Order.ToList());
+    }
+
+    /// <summary>A naming call that never answers must not hold the reply: the prompt's first line names the chat then.</summary>
+    [Fact]
+    public async Task AStuckNamingCallDoesNotHoldTheReply()
+    {
+        var http = _factory.CreateClient();
+        var (sessionId, modelId) = await NewChatAsync(http);
+        _factory.Services.GetRequiredService<ChatTitleService>().Wait = TimeSpan.FromMilliseconds(300);
+        ChatTitleHandler.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "Name this after a timeout\nwith more detail below", modelId });
+
+        await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle"
+            && s.GetProperty("title").GetString() == "Name this after a timeout");
+        var session = await http.GetFromJsonAsync<JsonElement>($"/api/sessions/{sessionId}");
+        Assert.Contains(session.GetProperty("messages").EnumerateArray(), m => m.GetProperty("text").GetString() == "Done.");
     }
 
     /// <summary>A subagent conversation is named from the task text without asking the model.</summary>
@@ -250,11 +275,11 @@ public sealed class ChatTitleTests : IDisposable
     }
 
     /// <summary>
-    /// A single-client run paused on a permission card is not streaming: the runtime is free, so the chat is named
-    /// while the user decides instead of staying "New conversation" until the run ends.
+    /// A run that pauses on a permission card still has a named chat: the naming call already ran before the reply
+    /// started, so the conversation never sits on "New conversation" while the user decides.
     /// </summary>
     [Fact]
-    public async Task SingleClientModelNamesTheChatWhileTheRunWaitsForPermission()
+    public async Task SingleClientModelNamesTheChatBeforeItsRunPausesForPermission()
     {
         var http = _factory.CreateClient();
         var provider = await Post(http, "/api/providers", new { name = "LocalFake", type = "openai", baseUrl = "http://127.0.0.1:9/v1", apiKey = "test" });
@@ -268,6 +293,9 @@ public sealed class ChatTitleTests : IDisposable
         await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model"
             && s.GetProperty("status").GetString() == "permission");
         Assert.False(File.Exists(Path.Combine(_project, "hello.txt")));
+        // Leave the run finished rather than paused, so nothing of it is still around when the next test starts.
+        (await http.PostAsync($"/api/sessions/{sessionId}/abort", null)).EnsureSuccessStatusCode();
+        await WaitFor(http, sessionId, s => s.GetProperty("status").GetString() == "idle");
     }
 
     [Fact]
@@ -279,7 +307,8 @@ public sealed class ChatTitleTests : IDisposable
 
         await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "Fix the broken login redirect\nwith more detail below", modelId });
 
-        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Fix the broken login redirect");
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Fix the broken login redirect"
+            && s.GetProperty("status").GetString() == "idle");
         Assert.Equal(1, ChatTitleHandler.NamingCalls);
     }
 
@@ -292,7 +321,8 @@ public sealed class ChatTitleTests : IDisposable
 
         await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = "Explain the event dispatcher\nand how handlers run", modelId });
 
-        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Explain the event dispatcher");
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Explain the event dispatcher"
+            && s.GetProperty("status").GetString() == "idle");
     }
 
     [Fact]

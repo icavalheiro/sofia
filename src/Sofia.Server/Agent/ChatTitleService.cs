@@ -1,5 +1,5 @@
-using System.Collections.Concurrent;
 using System.Text;
+using Sofia.Server.Data;
 using Sofia.Server.Domain;
 using Sofia.Server.Infrastructure;
 using Sofia.Server.Providers;
@@ -8,12 +8,13 @@ namespace Sofia.Server.Agent;
 
 /// <summary>
 /// Names a fresh conversation with the session model: one tiny one-shot request built from the first user prompt (no
-/// tools, no history, reasoning off). It runs in the background so the event dispatcher and the agent loop are never
-/// blocked; the conversation keeps the default title until the model answers, and falls back to the first line of the
-/// prompt when the call cannot produce a name. Every conversation is named at most once.
+/// tools, no history, reasoning off). The conversation's first run awaits it before its own first request, so a
+/// single-slot runtime (local models) serves the title before the reply instead of after it. The conversation keeps
+/// the default title until the model answers, and falls back to the first line of the prompt when the call cannot
+/// produce a name. Every conversation is named at most once.
 /// </summary>
 public sealed class ChatTitleService(
-    AgentService agents,
+    SofiaDb db,
     SessionStore store,
     ProviderService providers,
     ModelGate gate,
@@ -28,11 +29,12 @@ public sealed class ChatTitleService(
     /// before answering, and a budget that cuts them off returns no title at all.
     /// </summary>
     private const int MaxAnswerTokens = 160;
-    /// <summary>A single-client model names the chat once the first run ends; give up waiting after this long.</summary>
-    private static readonly TimeSpan SingleClientWait = TimeSpan.FromMinutes(10);
 
-    /// <summary>Session ids with a naming call in flight (or already applied): a conversation is named once.</summary>
-    private readonly ConcurrentDictionary<string, byte> _started = new();
+    /// <summary>
+    /// How long the reply waits for the name before it goes ahead (the prompt's first line names the chat then). A cold
+    /// local runtime can take a while to load the model, and that load serves the reply too.
+    /// </summary>
+    internal TimeSpan Wait { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// The rules only: the user's prompt travels as the user message (data stays data, and this system message is the
@@ -42,38 +44,65 @@ public sealed class ChatTitleService(
         "You are a specialist in naming chat windows of an AI harness based on user prompts. " +
         $"Answer only with a single line, no more than {MaxTitleChars} characters name for a chat based on the prompt the user sends.";
 
-    /// <summary>Starts naming the conversation in the background. Safe to call from any thread; never throws.</summary>
-    public void Name(Session session, string prompt)
+    /// <summary>Session ids with a naming call in flight: a conversation is named once.</summary>
+    private readonly Dictionary<string, Task> _naming = new();
+    private readonly object _lock = new();
+
+    /// <summary>
+    /// Names the conversation once and returns the shared task of that call, which never throws. The first run awaits
+    /// it before starting work; the event handler fires it in the background for a first message that never went
+    /// through a run. Calling it again for the same conversation returns the call already in flight.
+    /// </summary>
+    public Task NameAsync(Session session, string prompt, CancellationToken ct = default)
     {
         var text = Text.NormalizeNewlines(prompt).Trim();
-        if (text.Length == 0) return;
-        if (!_started.TryAdd(session.Id, 0)) return;
-        var modelId = session.ModelId;
-        _ = Task.Run(() => RunAsync(session.Id, modelId, text));
+        if (text.Length == 0) return Task.CompletedTask;
+        lock (_lock)
+        {
+            if (_naming.TryGetValue(session.Id, out var running)) return running;
+            // Task.Run: the lock only guards the map, never the call itself (or a synchronous fallback write).
+            var task = Task.Run(async () =>
+            {
+                try
+                {
+                    await NameOnceAsync(session, text, ct);
+                }
+                catch (Exception ex)
+                {
+                    log.LogDebug(ex, "Chat naming for session {Session} failed", session.Id);
+                }
+                finally
+                {
+                    // Only forget the call once it is over: a cancelled or shut-down attempt may name it again later.
+                    lock (_lock) _naming.Remove(session.Id);
+                }
+            });
+            _naming[session.Id] = task;
+            return task;
+        }
     }
 
-    private async Task RunAsync(string sessionId, string modelId, string prompt)
+    private async Task NameOnceAsync(Session session, string prompt, CancellationToken ct)
     {
-        var ct = lifetime.ApplicationStopping;
+        var stopping = lifetime.ApplicationStopping;
         string? title = null;
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, stopping);
+        wait.CancelAfter(Wait);
         try
         {
-            title = await AskAsync(sessionId, modelId, prompt, ct);
+            title = await AskAsync(session.Id, session.ModelId, prompt, wait.Token);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            log.LogDebug(ex, "Chat naming call for session {Session} failed", sessionId);
+            // Timed out, aborted or shutting down: the first line of the prompt names the conversation below.
         }
-        try
+        catch (Exception ex)
         {
-            if (ct.IsCancellationRequested) return;
-            // The prompt names the conversation whenever the model could not.
-            Apply(sessionId, title ?? FirstLineTitle(prompt));
+            log.LogDebug(ex, "Chat naming call for session {Session} failed", session.Id);
         }
-        finally
-        {
-            _started.TryRemove(sessionId, out _);
-        }
+        if (ct.IsCancellationRequested || stopping.IsCancellationRequested) return;
+        // The prompt names the conversation whenever the model could not.
+        Apply(session, title ?? FirstLineTitle(prompt));
     }
 
     /// <summary>The deterministic title that was used before the model named conversations.</summary>
@@ -84,21 +113,6 @@ public sealed class ChatTitleService(
     {
         if (providers.Resolve(modelId) is not { } resolved || !resolved.Provider.Enabled) return null;
         var model = resolved.Model;
-        var singleClient = providers.IsSingleClient(model.Id);
-
-        // A single-client runtime serves one stream at a time and re-processes its context on every switch: let the
-        // conversation's reply run first, so naming never delays or interrupts it. A run paused on a permission or
-        // question card is not streaming (the runtime is free), so the chat gets named while the user decides.
-        if (singleClient)
-        {
-            var deadline = DateTime.UtcNow + SingleClientWait;
-            while (IsStreaming(sessionId))
-            {
-                if (DateTime.UtcNow >= deadline) return null;
-                await Task.Delay(250, ct);
-            }
-        }
-
         var request = new ChatRequest
         {
             Model = model.ModelId,
@@ -113,7 +127,9 @@ public sealed class ChatTitleService(
         IDisposable? slot = null;
         try
         {
-            if (singleClient) slot = await gate.AcquireSlotAsync(model.Id, sessionId, ct);
+            // A single-client runtime serves one stream at a time: hold the slot so nothing else decodes during the
+            // naming call (the conversation's own run is waiting for this answer).
+            if (providers.IsSingleClient(model.Id)) slot = await gate.AcquireSlotAsync(model.Id, sessionId, ct);
             await foreach (var ev in providers.CreateClient(resolved.Provider, model.ModelId).StreamAsync(request, ct))
                 if (ev is TextDelta delta) answer.Append(delta.Text);
         }
@@ -122,24 +138,6 @@ public sealed class ChatTitleService(
             slot?.Dispose();
         }
         return Clean(answer.ToString());
-    }
-
-    /// <summary>
-    /// True while the session's run is live and may be streaming. A run paused on a permission or question card is
-    /// still live but the runtime is free, so it does not count.
-    /// </summary>
-    private bool IsStreaming(string sessionId)
-    {
-        if (!agents.IsActive(sessionId)) return false;
-        try
-        {
-            return agents.Load(sessionId).Session.Status is SessionStatus.Working or SessionStatus.Waiting;
-        }
-        catch (NotFoundException)
-        {
-            // The conversation was deleted meanwhile; Apply will find nothing left to name.
-            return false;
-        }
     }
 
     /// <summary>
@@ -168,21 +166,25 @@ public sealed class ChatTitleService(
         return cut.TrimEnd(' ', ',', ';', ':', '-', '.', '…');
     }
 
-    /// <summary>Writes the title unless the conversation is gone or was renamed while the call was in flight.</summary>
-    private void Apply(string sessionId, string? title)
+    /// <summary>
+    /// Writes the title unless the conversation is gone or was renamed while the model was answering. The session
+    /// object is the one the run owns (or the row the event handler loaded), so whoever saves it next keeps the title.
+    /// </summary>
+    private void Apply(Session session, string? title)
     {
         if (string.IsNullOrWhiteSpace(title)) return;
         try
         {
-            // While a run is active it owns the live session object, so its later saves keep the title.
-            var session = agents.Load(sessionId).Session;
             if (session.Title != Session.Defaults.Title) return;
+            // The persisted row is the shared truth: a rename through the API while the call was in flight landed there.
+            var stored = db.Sessions.FindById(session.Id);
+            if (stored is null || stored.Title != Session.Defaults.Title) return;
             session.Title = title;
             store.SaveSession(session);
         }
-        catch (NotFoundException)
+        catch (Exception ex)
         {
-            // The conversation was deleted while the model was naming it.
+            log.LogDebug(ex, "Could not store the chat name of session {Session}", session.Id);
         }
     }
 }

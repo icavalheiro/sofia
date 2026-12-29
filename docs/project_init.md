@@ -63,11 +63,13 @@ a `SofiaEvent` on the `IEventBus`. The payload is serialized at publish time, so
 later mutations never leak into an event already in flight.
 
 - `HubBroadcaster` forwards every event to SignalR clients (`/hubs/events`).
-- `EventDispatcher` feeds `IEventHandler`s (for example `TitleHandler`:
-  `ChatTitleService` names a fresh conversation from its first user prompt with
-  a one-shot call to the session model on a background task — the title stays
-  "New conversation" until the model answers, and falls back to the first line
-  of the prompt when it cannot. Subagent children keep the first-line title).
+- `EventDispatcher` feeds `IEventHandler`s (for example `TitleHandler`, the
+  safety net behind `ChatTitleService`: a fresh conversation's first run awaits
+  `ChatTitleService.NameAsync` before its own first model request, so a
+  single-slot runtime names the chat before working on the prompt. The title
+  stays "New conversation" until the model answers and falls back to the first
+  line of the prompt on failure or after a 60 s wait; subagent children keep the
+  first-line title).
 
 ## Persistence (`Data/`)
 
