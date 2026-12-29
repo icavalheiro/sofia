@@ -733,13 +733,15 @@ public sealed class AgentLoopTests : IDisposable
 
     /// <summary>
     /// The system prompt of every agent request whose body contains the marker and none of the exclusions. The knowledge
-    /// review replays the transcript, so its own request is filtered out too.
+    /// review replays the transcript and the chat-title call carries the user prompt in its system message, so neither
+    /// is a conversation request: both are filtered out.
     /// </summary>
     private static List<string> ConversationSystems(string marker, params string[] exclude)
     {
         var prompts = new List<string>();
         foreach (var body in FakeLlmHandler.Bodies.Where(b => b.Contains(marker, StringComparison.Ordinal)
                      && !b.Contains("curate a small knowledge base", StringComparison.Ordinal)
+                     && !b.Contains("specialist in naming chat windows", StringComparison.Ordinal)
                      && !exclude.Any(e => b.Contains(e, StringComparison.Ordinal))))
         {
             var system = JsonDocument.Parse(body).RootElement.GetProperty("messages").EnumerateArray()

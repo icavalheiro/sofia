@@ -204,9 +204,11 @@ public sealed class CompactionRevertTests : IDisposable
         return new Seeded(sessionId, first, second, after);
     }
 
-    /// <summary>The last request body the fake endpoint received for that prompt.</summary>
+    /// <summary>The last conversation request body the fake endpoint received for that prompt (the chat-title call
+    /// carries the prompt in its system message, so it is not a conversation request).</summary>
     private static string LastRequestBody(string marker) =>
-        PlainLlmHandler.Bodies.Last(b => b.Contains(marker, StringComparison.Ordinal));
+        PlainLlmHandler.Bodies.Last(b => b.Contains(marker, StringComparison.Ordinal)
+            && !b.Contains("specialist in naming chat windows", StringComparison.Ordinal));
 
     private static async Task<JsonElement> Post(HttpClient http, string url, object body)
     {

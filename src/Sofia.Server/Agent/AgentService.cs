@@ -522,7 +522,7 @@ public sealed class AgentService(RunServices services, CommandService commands, 
 }
 
 /// <summary>Event-driven title: the first user message names a fresh conversation.</summary>
-public sealed class TitleHandler(AgentService agents, SessionStore store) : IEventHandler
+public sealed class TitleHandler(AgentService agents, SessionStore store, ChatTitleService titles) : IEventHandler
 {
     public Task HandleAsync(SofiaEvent e, CancellationToken ct)
     {
@@ -540,10 +540,18 @@ public sealed class TitleHandler(AgentService agents, SessionStore store) : IEve
         }
         if (session.Title != Session.Defaults.Title) return Task.CompletedTask;
         var text = e.Data.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
-        var title = Text.FirstLine(text, 60).TrimEnd('…').Trim();
-        if (title.Length == 0) return Task.CompletedTask;
-        session.Title = title;
-        store.SaveSession(session);
+        // Subagent children are named after their task description already: keep the cheap first-line title there.
+        if (session.ParentId is not null)
+        {
+            var quick = ChatTitleService.FirstLineTitle(text);
+            if (quick.Length == 0) return Task.CompletedTask;
+            session.Title = quick;
+            store.SaveSession(session);
+            return Task.CompletedTask;
+        }
+        // A conversation is named by the model from its first prompt, in the background: the title stays the default
+        // until that answer lands, and the first line of the prompt is the fallback when it cannot.
+        titles.Name(session, text);
         return Task.CompletedTask;
     }
 }

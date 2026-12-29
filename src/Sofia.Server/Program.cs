@@ -107,6 +107,7 @@ builder.Services.AddSingleton<AgentService>();
 
 // Event-driven pieces: the dispatcher feeds handlers; the broadcaster feeds SignalR clients.
 builder.Services.AddSingleton<ISessionSearch, SessionSearchIndex>();
+builder.Services.AddSingleton<ChatTitleService>();
 builder.Services.AddSingleton<IEventHandler, TitleHandler>();
 builder.Services.AddSingleton<IEventHandler, SearchIndexHandler>();
 builder.Services.AddHostedService<SearchIndexRebuildService>();
