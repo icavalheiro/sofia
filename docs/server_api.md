@@ -296,7 +296,8 @@ steering user message after the step's tool results).
 | `GET` | `/api/stats` | – | `{ sessions, prompts, steps, tokens: { input, output }, cost, activeDays, streak }` |
 
 A new conversation is named by its own model from the first user prompt: the server sends one tiny one-shot request
-(system prompt + the prompt, no tools, reasoning off) in the background — never blocking the run — and publishes
+(a constant naming instruction as the system message, the prompt as the user message, no tools, reasoning off) in the
+background — never blocking the run — and publishes
 `session.updated` with the new `title`. Until that answer lands the session keeps the default title ("New
 conversation"); if the call fails or returns nothing, the first line of the prompt (≤ 60 characters) is used instead.
 A conversation renamed in the meantime is never overwritten, and it is named only once. Subagent conversations

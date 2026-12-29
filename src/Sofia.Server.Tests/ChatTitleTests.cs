@@ -143,7 +143,7 @@ public sealed class ChatTitleTests : IDisposable
         gate.SetResult();
         await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model");
 
-        // Exactly one naming call, carrying the tiny prompt: the user's prompt in the system message, no tools.
+        // Exactly one naming call: the static rules in the system message, the user's prompt as the user message.
         var naming = ChatTitleHandler.Bodies.Where(b => b.Contains(ChatTitleHandler.Marker, StringComparison.Ordinal)).ToList();
         Assert.Single(naming);
         var body = naming[0];
@@ -155,8 +155,31 @@ public sealed class ChatTitleTests : IDisposable
         var maxTokens = root.TryGetProperty("max_tokens", out var t) ? t.GetInt32() : root.GetProperty("max_completion_tokens").GetInt32();
         Assert.InRange(maxTokens, 1, 256);
         var messages = root.GetProperty("messages").EnumerateArray().ToList();
+        Assert.Equal(2, messages.Count);
         Assert.Equal("system", messages[0].GetProperty("role").GetString());
-        Assert.Contains(prompt, messages[0].GetProperty("content").GetString());
+        // The system message is the constant instruction (no user text, so providers can cache it) ...
+        Assert.Equal(ChatTitleService.SystemPrompt, messages[0].GetProperty("content").GetString());
+        Assert.DoesNotContain(prompt, messages[0].GetProperty("content").GetString()!);
+        // ... and the prompt to name arrives as the user turn, capped so a pasted file cannot bloat the call.
+        Assert.Equal("user", messages[1].GetProperty("role").GetString());
+        Assert.Equal(prompt, messages[1].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task LongFirstPromptsAreCappedInTheNamingCall()
+    {
+        var http = _factory.CreateClient();
+        var (sessionId, modelId) = await NewChatAsync(http);
+        var prompt = "PREFIXSTART " + new string('x', ChatTitleService.MaxPromptChars * 2);
+
+        await Post(http, $"/api/sessions/{sessionId}/prompt", new { text = prompt, modelId });
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model");
+
+        var naming = ChatTitleHandler.Bodies.Single(b => b.Contains(ChatTitleHandler.Marker, StringComparison.Ordinal));
+        using var doc = JsonDocument.Parse(naming);
+        var sent = doc.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
+        Assert.Equal(ChatTitleService.MaxPromptChars, sent.Length);
+        Assert.StartsWith("PREFIXSTART", sent);
     }
 
     [Fact]

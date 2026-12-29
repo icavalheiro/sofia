@@ -34,10 +34,13 @@ public sealed class ChatTitleService(
     /// <summary>Session ids with a naming call in flight (or already applied): a conversation is named once.</summary>
     private readonly ConcurrentDictionary<string, byte> _started = new();
 
-    /// <summary>The whole job, in three lines: the prompt itself is the only context the model gets.</summary>
-    public static string SystemPrompt(string prompt) =>
+    /// <summary>
+    /// The rules only: the user's prompt travels as the user message (data stays data, and this system message is the
+    /// same for every conversation, so providers that cache prompt prefixes can reuse it).
+    /// </summary>
+    public static readonly string SystemPrompt =
         "You are a specialist in naming chat windows of an AI harness based on user prompts. " +
-        $"Answer only with a single line, no more than {MaxTitleChars} characters name for a chat based on this prompt:\n{prompt}";
+        $"Answer only with a single line, no more than {MaxTitleChars} characters name for a chat based on the prompt the user sends.";
 
     /// <summary>Starts naming the conversation in the background. Safe to call from any thread; never throws.</summary>
     public void Name(Session session, string prompt)
@@ -99,8 +102,8 @@ public sealed class ChatTitleService(
         var request = new ChatRequest
         {
             Model = model.ModelId,
-            System = SystemPrompt(prompt.Length > MaxPromptChars ? prompt[..MaxPromptChars] : prompt),
-            Messages = [ChatMessage.UserText("Name this chat.")],
+            System = SystemPrompt,
+            Messages = [ChatMessage.UserText(prompt.Length > MaxPromptChars ? prompt[..MaxPromptChars] : prompt)],
             Reasoning = "off",
             MaxTokens = Math.Min(MaxAnswerTokens, model.MaxOutput),
             ModelSupportsReasoning = false,

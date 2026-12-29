@@ -41,6 +41,10 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
 
         var body = await request.Content!.ReadAsStringAsync(ct);
         Bodies.Add(body);
+        // The chat-title call carries the user's prompt in its user message: it is not a conversation request, so it
+        // never consumes the flaky counter and never triggers the scripted tool steps. It answers nothing, so the
+        // conversation keeps the first line of the prompt as its title.
+        if (body.Contains("specialist in naming chat windows", StringComparison.Ordinal)) return Sse(EmptyScript);
         var flaky = FlakyMarker(body);
         if (flaky is not null)
         {
@@ -149,6 +153,12 @@ internal sealed class FakeLlmHandler : HttpMessageHandler
     private static string[] TextAnswerScript =>
     [
         """{"choices":[{"index":0,"delta":{"content":"Done"}}]}""",
+        """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
+    ];
+
+    /// <summary>A reply with no text at all (the chat-title call: the conversation keeps the prompt's first line).</summary>
+    private static string[] EmptyScript =>
+    [
         """{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""",
     ];
 
