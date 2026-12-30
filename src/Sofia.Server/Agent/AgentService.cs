@@ -549,8 +549,11 @@ public sealed class TitleHandler(AgentService agents, SessionStore store, ChatTi
             store.SaveSession(session);
             return Task.CompletedTask;
         }
-        // The conversation's run names it before starting work (see SessionRun.NameConversationAsync); this is the
-        // background path for a first message that never went through a run. The shared call keeps it to one request.
+        // A live run names its own fresh conversation before starting work, from the text the model will actually read
+        // (a slash command contributes its expanded instructions, which this event's `text` does not carry): while a
+        // run is live it owns the naming.
+        if (agents.IsActive(session.Id)) return Task.CompletedTask;
+        // Background path for a first message that never went through a run.
         _ = titles.NameAsync(session, text, ct);
         return Task.CompletedTask;
     }

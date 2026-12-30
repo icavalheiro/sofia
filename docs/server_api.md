@@ -298,11 +298,13 @@ steering user message after the step's tool results).
 A new conversation is named by its own model from its first user prompt, **before the reply starts working on it**: the
 run persists the user message, then sends one tiny one-shot request (a constant naming instruction as the system
 message, the prompt as the user message, no tools, reasoning off) and waits for the answer before its own first model
-request — so a single-slot runtime (a local model) serves the title first instead of after the whole reply. The answer
-is published as `session.updated` with the new `title`; until it lands the session keeps the default title ("New
-conversation"). The wait is bounded (60 s): if the call fails, times out or returns nothing, the first line of the
-prompt (≤ 60 characters) names the conversation and the run goes ahead. A conversation renamed in the meantime is never
-overwritten, and it is named only once. Subagent conversations (`parentId` set) keep the first-line title.
+request — so a single-slot runtime (a local model) serves the title first instead of after the whole reply. The user
+message is the text the model will actually read: a slash command contributes its expanded instructions instead of the
+bare `/name` the user typed. The answer is published as `session.updated` with the new `title`; until it lands the
+session keeps the default title ("New conversation"). The wait is bounded (60 s): if the call fails, times out or
+returns nothing, the first line of the prompt (≤ 60 characters) names the conversation and the run goes ahead. A
+conversation renamed in the meantime is never overwritten, and it is named only once. Subagent conversations
+(`parentId` set) keep the first-line title.
 
 ```ts
 interface PromptRequest {

@@ -489,13 +489,15 @@ public sealed class SessionRun : IToolHost
     /// <summary>
     /// Names a fresh conversation with its model before the reply starts (cancelled by an abort; bounded by the naming
     /// service's wait, which falls back to the prompt's first line). Subagent children and already-named conversations
-    /// are left alone.
+    /// are left alone. The text named from is what the model will read: a slash command contributes its expanded
+    /// instructions instead of the bare <c>/name</c> the user typed.
     /// </summary>
     private async Task NameConversationAsync(PendingPrompt prompt, CancellationToken ct)
     {
         if (Session.ParentId is not null || Session.Title != Session.Defaults.Title) return;
-        if (string.IsNullOrWhiteSpace(prompt.Text)) return;
-        await _s.Titles.NameAsync(Session, prompt.Text, ct);
+        var text = string.IsNullOrWhiteSpace(prompt.Expanded) ? prompt.Text : prompt.Expanded;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        await _s.Titles.NameAsync(Session, text, ct);
     }
 
     private async Task RunTurnAsync(CancellationToken ct)

@@ -37,12 +37,18 @@ public sealed class ChatTitleService(
     internal TimeSpan Wait { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// The rules only: the user's prompt travels as the user message (data stays data, and this system message is the
-    /// same for every conversation, so providers that cache prompt prefixes can reuse it).
+    /// The rules only: the prompt to name travels as the user message (data stays data, and this system message is the
+    /// same for every conversation, so providers that cache prompt prefixes can reuse it). It has to hold against
+    /// terse prompts (a bare <c>/update</c>, a greeting, a single word), where a model left to its own devices tends to
+    /// answer the message or ask for context instead of naming the chat.
     /// </summary>
     public static readonly string SystemPrompt =
         "You are a specialist in naming chat windows of an AI harness based on user prompts. " +
-        $"Answer only with a single line, no more than {MaxTitleChars} characters name for a chat based on the prompt the user sends.";
+        "The user message is the FIRST message of a new chat: your job is to name that chat after it, never to answer it. " +
+        $"Reply with the title only: one line of at most {MaxTitleChars} characters, no quotes, no markdown, no explanation. " +
+        "Never ask a question back and never refuse, however short or unclear the message is. " +
+        "When it is a slash command (like /update), a greeting, a single word, code or a pasted error, still name the chat " +
+        "after the topic it most likely starts. Write the title in the language of the message.";
 
     /// <summary>Session ids with a naming call in flight: a conversation is named once.</summary>
     private readonly Dictionary<string, Task> _naming = new();

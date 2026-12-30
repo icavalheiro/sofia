@@ -198,6 +198,31 @@ public sealed class ChatTitleTests : IDisposable
         Assert.StartsWith("PREFIXSTART", sent);
     }
 
+    /// <summary>
+    /// A first message that is a slash command carries almost no topic ("/update"): the naming call reads the command's
+    /// expanded instructions instead, so the chat gets a meaningful title.
+    /// </summary>
+    [Fact]
+    public async Task SlashCommandsAreNamedFromTheirExpandedInstructions()
+    {
+        var http = _factory.CreateClient();
+        var (sessionId, modelId) = await NewChatAsync(http);
+        var directory = Path.Combine(_project, ".sofia", "commands");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "update.md"), "Update every dependency to its newest compatible version and rerun the tests.");
+        (await http.PatchAsJsonAsync($"/api/sessions/{sessionId}", new { modelId })).EnsureSuccessStatusCode();
+
+        await Post(http, $"/api/sessions/{sessionId}/command", new { name = "update" });
+
+        await WaitFor(http, sessionId, s => s.GetProperty("title").GetString() == "Rename chat with the model"
+            && s.GetProperty("status").GetString() == "idle");
+        var naming = ChatTitleHandler.Bodies.Single(b => b.Contains(ChatTitleHandler.Marker, StringComparison.Ordinal));
+        using var doc = JsonDocument.Parse(naming);
+        var sent = doc.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
+        Assert.Contains("Update every dependency", sent);
+        Assert.DoesNotContain("/update", sent);
+    }
+
     [Fact]
     public async Task ASecondPromptDoesNotNameTheChatAgain()
     {
